@@ -7,5 +7,8 @@ This file contains the declaration of all the localizable strings.
   <String Id="RequiresWindows11" Value="RTVirtualCamera requires Windows 11 (build 22000) or later: the virtual camera API it uses is not available on this version of Windows." />
   <String Id="LaunchApp" Value="Launch RTVirtualCamera" />
   <String Id="ArpComments" Value="Exposes an RTSP network camera as a Windows webcam." />
+  <String Id="FeatureMainDescription" Value="The application and the virtual camera." />
+  <String Id="FeatureDesktopShortcutTitle" Value="Desktop shortcut" />
+  <String Id="FeatureDesktopShortcutDescription" Value="Creates a desktop icon to launch RTVirtualCamera." />
 
 </WixLocalization>

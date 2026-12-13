@@ -54,8 +54,8 @@
 
 		<StandardDirectory Id="ProgramFiles64Folder">
 			<Directory Id="INSTALLFOLDER" Name="RTVirtualCamera">
-				<!-- COM DLL: esplicita perche' serve la registrazione <Class>.
-				     Tutto il resto dell'app viene raccolto da <Files> qui sotto. -->
+				<!-- COM DLL: authored explicitly because it needs the <Class>
+				     registration. Everything else is harvested by <Files> below. -->
 				<Component Id="CameraCOM">
 					<File Id="VCamComDll" Source="$(var.VCamSampleSource.TargetPath)" />
 					<Class Id="3CAD447D-F283-4AF4-A3B2-6F5363309F52"
@@ -90,9 +90,10 @@
 			</Directory>
 		</StandardDirectory>
 
-		<!-- App C# + dipendenze gestite + risorse localizzate.
-		     Raccolte dalla cartella di output del progetto (bin condivisa dai 3 progetti),
-		     escludendo gli artefatti di build, i log e la VirtualCamera.dll (gia' esplicita). -->
+		<!-- C# app + managed dependencies + localized resources + FFmpeg DLLs.
+		     Harvested from the project output folder (the bin shared by all 3 projects),
+		     excluding build artifacts, logs and VirtualCamera.dll (the COM DLL, authored
+		     explicitly in CameraCOM above). -->
 		<ComponentGroup Id="AppFiles" Directory="INSTALLFOLDER">
 			<Files Include="$(var.RTVirtualCamera.TargetDir)**">
 				<Exclude Files="$(var.RTVirtualCamera.TargetDir)**\*.pdb" />
@@ -200,7 +201,7 @@
 		<!-- Main app: required. Desktop shortcut: optional, user-selectable. -->
 		<Feature Id="MainApplication"
 				 Title="RTVirtualCamera"
-				 Description="Applicazione, pipeline e camera virtuale COM."
+				 Description="!(loc.FeatureMainDescription)"
 				 Level="1"
 				 AllowAbsent="no"
 				 Display="expand">
@@ -211,8 +212,8 @@
 			<ComponentRef Id="StartMenuShortcut" />
 
 			<Feature Id="DesktopShortcut"
-					 Title="Collegamento sul desktop"
-					 Description="Crea un'icona sul desktop per avviare RTVirtualCamera."
+					 Title="!(loc.FeatureDesktopShortcutTitle)"
+					 Description="!(loc.FeatureDesktopShortcutDescription)"
 					 Level="1">
 				<ComponentRef Id="DesktopShortcut" />
 			</Feature>
