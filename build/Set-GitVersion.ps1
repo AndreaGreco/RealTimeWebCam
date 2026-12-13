@@ -119,13 +119,34 @@ function Write-IfChanged {
         [System.IO.File]::WriteAllText($tmp, $Content, $enc)
         Move-Item -LiteralPath $tmp -Destination $Path -Force
     } catch {
-        # A racing parallel build may have written it already; ignore.
+        # A racing parallel build may have written it already (or a compiler holds it
+        # open); ignore, but don't leave the temp file behind.
+        Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
     }
 }
 
-# Trailing newline: the RC compiler errors (RC1004) on a header without one.
-Write-IfChanged -Path (Join-Path $buildDir 'Version.g.cs') -Content ($csContent + $nl)
-Write-IfChanged -Path (Join-Path $buildDir 'Version.g.h')  -Content ($hContent + $nl)
-Write-IfChanged -Path (Join-Path $root 'Setup\Version.g.wxi') -Content ($wxiContent + $nl)
+# Every project of a parallel (/m) build runs this script at once: serialize the
+# writes with a per-session named mutex so they don't race on the same files.
+# If the mutex can't be had within 30 s, write anyway (best effort, never block).
+$mutex = $null
+$locked = $false
+try {
+    $mutex = New-Object System.Threading.Mutex($false, 'Local\RTVCam_SetGitVersion')
+    try { $locked = $mutex.WaitOne(30000) }
+    catch [System.Threading.AbandonedMutexException] { $locked = $true }
+} catch { }
+
+try {
+    # Trailing newline: the RC compiler errors (RC1004) on a header without one.
+    Write-IfChanged -Path (Join-Path $buildDir 'Version.g.cs') -Content ($csContent + $nl)
+    Write-IfChanged -Path (Join-Path $buildDir 'Version.g.h')  -Content ($hContent + $nl)
+    Write-IfChanged -Path (Join-Path $root 'Setup\Version.g.wxi') -Content ($wxiContent + $nl)
+}
+finally {
+    if ($mutex) {
+        if ($locked) { $mutex.ReleaseMutex() }
+        $mutex.Dispose()
+    }
+}
 
 Write-Host "GitVersion: file=$fileVersion msi=$msiVersion asm=$asmVersion info=$info"
