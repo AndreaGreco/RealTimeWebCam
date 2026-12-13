@@ -252,11 +252,14 @@ STDMETHODIMP VCamMediaSource::GetEvent(DWORD dwFlags, IMFMediaEvent** ppEvent)
 	WINTRACE(L"VCamMediaSource::GetEvent");
 	RETURN_HR_IF_NULL(E_POINTER, ppEvent);
 	*ppEvent = nullptr;
-	winrt::slim_lock_guard lock(_lock);
-	RETURN_HR_IF(MF_E_SHUTDOWN, !_queue);
-
-	RETURN_IF_FAILED(_queue->GetEvent(dwFlags, ppEvent));
-	return S_OK;
+	// Release the lock before waiting so QueueEvent and Shutdown can wake us.
+	wil::com_ptr_nothrow<IMFMediaEventQueue> queue;
+	{
+		winrt::slim_lock_guard lock(_lock);
+		RETURN_HR_IF(MF_E_SHUTDOWN, !_queue);
+		queue = _queue;
+	}
+	return queue->GetEvent(dwFlags, ppEvent);
 }
 
 STDMETHODIMP VCamMediaSource::QueueEvent(MediaEventType met, REFGUID guidExtendedType, HRESULT hrStatus, const PROPVARIANT* pvValue)
@@ -302,19 +305,18 @@ STDMETHODIMP VCamMediaSource::Pause()
 STDMETHODIMP VCamMediaSource::Shutdown()
 {
 	WINTRACE(L"VCamMediaSource::Shutdown");
-	winrt::slim_lock_guard lock(_lock);
-	RETURN_HR_IF(MF_E_SHUTDOWN, !_queue);
-
-	LOG_IF_FAILED_MSG(_queue->Shutdown(), "Queue shutdown failed");
-	_queue.reset();
-
-	for (uint32_t i = 0; i < _streams.size(); i++)
+	wil::com_ptr_nothrow<IMFMediaEventQueue> queue;
 	{
-		_streams[i]->Shutdown();
+		winrt::slim_lock_guard lock(_lock);
+		RETURN_HR_IF(MF_E_SHUTDOWN, !_queue);
+		queue = std::move(_queue);
+		_descriptor.reset();
+		_attributes.reset();
 	}
 
-	_descriptor.reset();
-	_attributes.reset();
+	LOG_IF_FAILED_MSG(queue->Shutdown(), "Queue shutdown failed");
+	for (auto& stream : _streams)
+		stream->Shutdown();
 	return S_OK;
 }
 
@@ -418,6 +420,7 @@ STDMETHODIMP VCamMediaSource::GetSourceAttributes(IMFAttributes** ppAttributes)
 	WINTRACE(L"VCamMediaSource::GetSourceAttributes");
 	RETURN_HR_IF_NULL(E_POINTER, ppAttributes);
 	winrt::slim_lock_guard lock(_lock);
+	RETURN_HR_IF(MF_E_SHUTDOWN, !_queue);
 
 	RETURN_IF_FAILED(QueryInterface(IID_PPV_ARGS(ppAttributes)));
 	return S_OK;
@@ -429,6 +432,7 @@ STDMETHODIMP VCamMediaSource::GetStreamAttributes(DWORD dwStreamIdentifier, IMFA
 	RETURN_HR_IF_NULL(E_POINTER, ppAttributes);
 	*ppAttributes = nullptr;
 	winrt::slim_lock_guard lock(_lock);
+	RETURN_HR_IF(MF_E_SHUTDOWN, !_queue);
 
 	RETURN_HR_IF_MSG(E_FAIL, dwStreamIdentifier >= _streams.size(), "dwStreamIdentifier %u is invalid", dwStreamIdentifier);
 	RETURN_IF_FAILED(_streams[dwStreamIdentifier].copy_to(ppAttributes));
@@ -440,6 +444,7 @@ STDMETHODIMP VCamMediaSource::SetD3DManager(IUnknown* pManager)
 	WINTRACE(L"VCamMediaSource::SetD3DManager pManager:%p", pManager);
 	RETURN_HR_IF_NULL(E_POINTER, pManager);
 	winrt::slim_lock_guard lock(_lock);
+	RETURN_HR_IF(MF_E_SHUTDOWN, !_queue);
 
 	// The Frame Server's device manager is only used for the output sample allocator
 	// (the consumer's samples). Frames arrive as system-memory NV12 from the app, so
@@ -467,6 +472,7 @@ STDMETHODIMP VCamMediaSource::SetDefaultAllocator(DWORD dwOutputStreamID, IUnkno
 	WINTRACE(L"VCamMediaSource::SetDefaultAllocator dwOutputStreamID:%u pAllocator:%p", dwOutputStreamID, pAllocator);
 	RETURN_HR_IF_NULL(E_POINTER, pAllocator);
 	winrt::slim_lock_guard lock(_lock);
+	RETURN_HR_IF(MF_E_SHUTDOWN, !_queue);
 
 	auto index = GetStreamIndexById(dwOutputStreamID);
 	RETURN_HR_IF(E_FAIL, index < 0);
@@ -481,6 +487,7 @@ STDMETHODIMP VCamMediaSource::GetAllocatorUsage(DWORD dwOutputStreamID, DWORD* p
 	RETURN_HR_IF_NULL(E_POINTER, peUsage);
 	RETURN_HR_IF_NULL(E_POINTER, pdwInputStreamID);
 	winrt::slim_lock_guard lock(_lock);
+	RETURN_HR_IF(MF_E_SHUTDOWN, !_queue);
 
 	auto index = GetStreamIndexById(dwOutputStreamID);
 	RETURN_HR_IF(E_FAIL, index < 0);

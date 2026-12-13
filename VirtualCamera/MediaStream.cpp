@@ -494,13 +494,17 @@ HRESULT MediaStream::SetRuntimeContext(const StreamRuntimeContext& context)
 
 void MediaStream::Shutdown()
 {
-	// Stop the frame-ready wait and the pacing timer and wait out any in-flight callback
-	// before tearing down the queue they deliver into. Not under _lock — the callbacks
-	// take _lock (re-arming is forbidden first, as in Stop()).
+	// Detach under the delivery lock. Pending callbacks see no queue and cannot re-arm.
+	wil::com_ptr_nothrow<IMFMediaEventQueue> queue;
 	{
 		winrt::slim_lock_guard lock(_lock);
 		_frameWaitEnabled = false;
+		queue = std::move(_queue);
 	}
+	if (queue)
+		LOG_IF_FAILED_MSG(queue->Shutdown(), "Queue shutdown failed");
+
+	// Drain callbacks outside the lock they acquire.
 	if (_frameWait)
 	{
 		SetThreadpoolWait(_frameWait, nullptr, nullptr);
@@ -520,17 +524,10 @@ void MediaStream::Shutdown()
 		winrt::slim_lock_guard lock(_lock);
 		_requests.clear();
 		_frameDue = false;
+		_descriptor.reset();
+		_source.reset();
+		_attributes.reset();
 	}
-
-	if (_queue)
-	{
-		LOG_IF_FAILED_MSG(_queue->Shutdown(), "Queue shutdown failed");
-		_queue.reset();
-	}
-
-	_descriptor.reset();
-	_source.reset();
-	_attributes.reset();
 }
 
 // IMFMediaEventGenerator
@@ -559,11 +556,14 @@ STDMETHODIMP MediaStream::GetEvent(DWORD dwFlags, IMFMediaEvent** ppEvent)
 	WINTRACE(L"MediaStream::GetEvent");
 	RETURN_HR_IF_NULL(E_POINTER, ppEvent);
 	*ppEvent = nullptr;
-	winrt::slim_lock_guard lock(_lock);
-	RETURN_HR_IF(MF_E_SHUTDOWN, !_queue);
-
-	RETURN_IF_FAILED(_queue->GetEvent(dwFlags, ppEvent));
-	return S_OK;
+	// Release the lock before waiting so QueueEvent and Shutdown can wake us.
+	wil::com_ptr_nothrow<IMFMediaEventQueue> queue;
+	{
+		winrt::slim_lock_guard lock(_lock);
+		RETURN_HR_IF(MF_E_SHUTDOWN, !_queue);
+		queue = _queue;
+	}
+	return queue->GetEvent(dwFlags, ppEvent);
 }
 
 STDMETHODIMP MediaStream::QueueEvent(MediaEventType met, REFGUID guidExtendedType, HRESULT hrStatus, const PROPVARIANT* pvValue)
@@ -582,7 +582,8 @@ STDMETHODIMP MediaStream::GetMediaSource(IMFMediaSource** ppMediaSource)
 	WINTRACE(L"MediaStream::GetMediaSource");
 	RETURN_HR_IF_NULL(E_POINTER, ppMediaSource);
 	*ppMediaSource = nullptr;
-	RETURN_HR_IF(MF_E_SHUTDOWN, !_source);
+	winrt::slim_lock_guard lock(_lock);
+	RETURN_HR_IF(MF_E_SHUTDOWN, !_queue || !_source);
 
 	RETURN_IF_FAILED(_source.copy_to(ppMediaSource));
 	return S_OK;
@@ -594,7 +595,7 @@ STDMETHODIMP MediaStream::GetStreamDescriptor(IMFStreamDescriptor** ppStreamDesc
 	RETURN_HR_IF_NULL(E_POINTER, ppStreamDescriptor);
 	*ppStreamDescriptor = nullptr;
 	winrt::slim_lock_guard lock(_lock);
-	RETURN_HR_IF(MF_E_SHUTDOWN, !_descriptor);
+	RETURN_HR_IF(MF_E_SHUTDOWN, !_queue || !_descriptor);
 
 	RETURN_IF_FAILED(_descriptor.copy_to(ppStreamDescriptor));
 	return S_OK;

@@ -76,7 +76,7 @@ private:
 	std::thread _renderThread;
 	std::mutex _frameMutex;
 	std::condition_variable _frameCv;
-	std::atomic<bool> _renderStop{ false };
+	bool _renderStop = false;              // guarded by _frameMutex
 	std::vector<uint8_t> _stagingNv12;     // guarded by _frameMutex
 	uint32_t _stgW = 0, _stgH = 0;         // guarded by _frameMutex
 	bool _frameDirty = false;              // guarded by _frameMutex

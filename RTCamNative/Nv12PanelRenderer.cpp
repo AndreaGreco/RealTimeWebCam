@@ -23,9 +23,9 @@ void Nv12PanelRenderer::Start()
 	_rendered.store(0);
 	_lastRenderMs.store(0.0);
 
-	_renderStop.store(false);
 	{
 		std::lock_guard<std::mutex> lk(_frameMutex);
+		_renderStop = false;
 		_frameDirty = false;
 	}
 	_renderThread = std::thread(&Nv12PanelRenderer::RenderLoop, this);
@@ -37,7 +37,10 @@ void Nv12PanelRenderer::Stop()
 	_running.store(false);
 
 	// The render thread may be blocked waiting for a frame.
-	_renderStop.store(true);
+	{
+		std::lock_guard<std::mutex> lk(_frameMutex);
+		_renderStop = true;
+	}
 	_frameCv.notify_all();
 	if (_renderThread.joinable())
 		_renderThread.join();
@@ -146,8 +149,8 @@ void Nv12PanelRenderer::RenderLoop()
 		uint32_t w = 0, h = 0;
 		{
 			std::unique_lock<std::mutex> lk(_frameMutex);
-			_frameCv.wait(lk, [this] { return _frameDirty || _renderStop.load(); });
-			if (_renderStop.load())
+			_frameCv.wait(lk, [this] { return _frameDirty || _renderStop; });
+			if (_renderStop)
 				break;
 			_renderNv12.swap(_stagingNv12); // O(1): take the latest staged frame
 			w = _stgW;
