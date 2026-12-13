@@ -1,1 +1,5 @@
-* text=false
+# Normalize text files: LF in the repository, CRLF in the working tree (Windows / Visual Studio).
+* text=auto eol=crlf
+
+*.ico binary
+*.png binary
