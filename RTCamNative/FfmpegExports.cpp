@@ -7,6 +7,7 @@
 #include <memory>
 #include "FfmpegRtspSource.h"
 #include "FrameChannelWriter.h"
+#include "Nv12PanelRenderer.h"
 
 extern "C" {
 #include <libavutil/avutil.h>
@@ -20,6 +21,22 @@ namespace
 	// serve the preview with a different sink. The mapping is CREATED by the Frame
 	// Server; EnsureOpen() just opens it for writing once it exists.
 	FrameChannelWriter g_writer;
+
+	// Live view: shows the frames the producer is sending to the virtual camera in the
+	// app's video panel (the producer replaces the preview, which is stopped while the
+	// camera runs). It taps the slot just written — no second RTSP connection or
+	// decode — and only when the renderer wants a frame: capped at kLiveViewMaxFps and
+	// never while the panel is hidden or the window minimized, so a minimized app pays
+	// nothing. The copy happens on the decode thread before the slot is published, the
+	// convert+blit on the renderer's own thread.
+	constexpr uint32_t kLiveViewMaxFps = 15;
+	Nv12PanelRenderer g_liveView;
+
+	// Planes of the slot currently being written (decode thread only, between
+	// acquire and release).
+	uint8_t* g_slotData[2] = {};
+	int g_slotLinesize[2] = {};
+	uint32_t g_slotW = 0, g_slotH = 0;
 }
 
 extern "C" {
@@ -42,10 +59,23 @@ extern "C" {
 		FfmpegRtspSource::FrameTarget target;
 		target.acquire = [](uint32_t w, uint32_t h, uint8_t* data[2], int linesize[2])
 		{
-			return g_writer.EnsureOpen() && g_writer.BeginWrite(w, h, data, linesize);
+			if (!g_writer.EnsureOpen() || !g_writer.BeginWrite(w, h, data, linesize))
+				return false;
+			g_slotData[0] = data[0];
+			g_slotData[1] = data[1];
+			g_slotLinesize[0] = linesize[0];
+			g_slotLinesize[1] = linesize[1];
+			g_slotW = w;
+			g_slotH = h;
+			return true;
 		};
 		target.release = [](bool publish)
 		{
+			// Tap the finished slot for the live view while it is still ours (before
+			// the commit lets the ring move on).
+			if (publish && g_liveView.WantsFrame())
+				g_liveView.Submit(g_slotData[0], g_slotLinesize[0], g_slotData[1], g_slotLinesize[1],
+				                  g_slotW, g_slotH);
 			if (publish)
 				g_writer.CommitWrite();
 			else
@@ -60,7 +90,28 @@ extern "C" {
 		if (g_producer)
 			g_producer->Stop();
 		g_writer.Close();
+		g_liveView.Stop();
+		g_liveView.SetWindow(nullptr);
 		return 0;
+	}
+
+	// Shows the producer's frames in the given window (the app's video panel), or
+	// stops showing them with hwnd = null. Call from the UI thread after the producer
+	// started; VCam_StopFfmpegProducer also stops it. The last frame stays on the
+	// panel until the app repaints it.
+	__declspec(dllexport) void VCam_SetLiveViewWindow(HWND hwnd)
+	{
+		if (hwnd)
+		{
+			g_liveView.SetWindow(hwnd);
+			g_liveView.SetMaxFps(kLiveViewMaxFps);
+			g_liveView.Start();
+		}
+		else
+		{
+			g_liveView.Stop();
+			g_liveView.SetWindow(nullptr);
+		}
 	}
 
 	// Cumulative frames decoded+published by the producer since the last Start.

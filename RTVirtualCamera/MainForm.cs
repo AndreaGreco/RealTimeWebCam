@@ -379,7 +379,7 @@ namespace RTVirtualCamera
                     if (previous == EngineConnectionState.Reconnecting || previous == EngineConnectionState.Connecting)
                     {
                         if (isVCamRunning)
-                            SetPreviewStatus(AppStrings.Get("Preview_VCamStarted"));
+                            ShowVCamPanel(true); // streaming again: the producer is running
                         else
                             previewStatusLabel.Visible = false;
                     }
@@ -739,7 +739,7 @@ namespace RTVirtualCamera
 
             virtualCamera = result.Camera;
             RememberSuccessfulUrl(config.RtspUrl);
-            SetPreviewStatus(AppStrings.Get("Preview_VCamStarted"));
+            ShowVCamPanel(result.ProducerStarted);
 
             isVCamRunning = true;
             isPreviewRunning = false; // the worker stopped the preview when the producer started
@@ -1018,6 +1018,22 @@ namespace RTVirtualCamera
                     AppStrings.Get("Wait_Timeout_Title"),
                     string.Format(AppStrings.Get("Wait_Timeout_Message"), StopTimeoutSec),
                     AppStrings.Get("Wait_Timeout_Stop_Details"));
+            }
+        }
+
+        // While the virtual camera runs the panel shows what it is sending (the producer's
+        // live view: throttled, paused while minimized), so no overlay covers it. Falls
+        // back to the "camera started" banner when there is no producer to show.
+        private void ShowVCamPanel(bool producerRunning)
+        {
+            if (producerRunning && virtualCamera != null)
+            {
+                virtualCamera.SetLiveViewWindow(videoPanel.Handle);
+                previewStatusLabel.Visible = false;
+            }
+            else
+            {
+                SetPreviewStatus(AppStrings.Get("Preview_VCamStarted"));
             }
         }
 

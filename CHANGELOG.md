@@ -11,8 +11,10 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ### Added
 - **Confirmation before closing the app.** Closing the main window now asks first; Windows shutdown/logoff is not held up by the prompt.
+- **See what the virtual camera is sending.** While the virtual camera runs, the video panel now shows the live picture instead of the "Virtual Camera started" banner. It reuses the frames already decoded for the camera (no second connection to the IP camera), refreshes up to 15 times per second, and does no work at all while the app is minimized.
 
 ### Changed
+- **Lighter preview.** The picture is now converted directly at the size shown in the window (smoother scaling, less CPU with high-resolution cameras), and nothing is drawn while the app is minimized.
 - **FFmpeg updated to 9.1** (from 8.1.2). Brings the upstream fixes released since: RTSP no longer forwards credentials on a redirect to another host and limits the number of redirects; more robust H.264/HEVC decoding with packet loss and while catching up to live; GPU (d3d11va) surfaces are released earlier; HEVC software-decode deblocking artifacts fixed; plus a number of security fixes in the decoders and in the scaler.
 
 ## [1.4.0] - 2026-10-06

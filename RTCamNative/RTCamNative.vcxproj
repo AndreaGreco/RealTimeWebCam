@@ -176,6 +176,7 @@
     <ClInclude Include="VirtualCamera.h" />
     <ClInclude Include="FfmpegRtspSource.h" />
     <ClInclude Include="FfmpegPreviewPlayer.h" />
+    <ClInclude Include="Nv12PanelRenderer.h" />
     <ClInclude Include="FrameChannelWriter.h" />
     <ClInclude Include="..\Shared\VCamStats.h" />
     <ClInclude Include="..\Shared\VCamFrameChannel.h" />
@@ -207,6 +208,10 @@
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
     </ClCompile>
     <ClCompile Include="FfmpegPreviewPlayer.cpp">
+      <CompileAsManaged>false</CompileAsManaged>
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+    </ClCompile>
+    <ClCompile Include="Nv12PanelRenderer.cpp">
       <CompileAsManaged>false</CompileAsManaged>
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
     </ClCompile>

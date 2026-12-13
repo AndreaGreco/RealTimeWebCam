@@ -184,6 +184,9 @@ namespace RTVirtualCamera
         private static extern int VCam_StopFfmpegProducer();
 
         [DllImport("RTCamNative.dll", CallingConvention = CallingConvention.Cdecl)]
+        private static extern void VCam_SetLiveViewWindow(IntPtr hwnd);
+
+        [DllImport("RTCamNative.dll", CallingConvention = CallingConvention.Cdecl)]
         private static extern int VCam_GetFfmpegProducerFrames(out ulong frames);
 
         [DllImport("RTCamNative.dll", CallingConvention = CallingConvention.Cdecl)]
@@ -440,6 +443,17 @@ namespace RTVirtualCamera
         {
             if (disposed) return;
             VCam_StopFfmpegProducer();
+        }
+
+        /// <summary>
+        /// Shows the frames the producer sends to the camera in the given panel (throttled,
+        /// paused while the window is minimized), or stops with IntPtr.Zero. Call on the UI
+        /// thread after StartFfmpegProducer; StopFfmpegProducer also stops it.
+        /// </summary>
+        public void SetLiveViewWindow(IntPtr hwnd)
+        {
+            if (disposed) return;
+            VCam_SetLiveViewWindow(hwnd);
         }
 
         /// <summary>True if the FFmpeg producer's last frame was hardware-decoded (d3d11va).</summary>
