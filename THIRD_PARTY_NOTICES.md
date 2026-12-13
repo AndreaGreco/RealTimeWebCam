@@ -10,11 +10,11 @@ version 2.1 or later**. The version actually loaded is shown in the app's
 About dialog.
 
 - FFmpeg project: https://ffmpeg.org
-- Version: **FFmpeg 8.1.2**, built from source with the vcpkg `ffmpeg` port
-  (8.1.2, port-version 3), features `avcodec`, `avformat`, `swscale`.
-- Source code: https://ffmpeg.org/releases/ffmpeg-8.1.2.tar.xz. The exact build
+- Version: **FFmpeg 9.1**, built from source with the vcpkg `ffmpeg` port
+  (9.1, port-version 3), features `avcodec`, `avformat`, `swscale`.
+- Source code: https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz. The exact build
   recipe is in this repository: `vcpkg.json` pins the vcpkg baseline
-  (`af629d8717ee75a8c2418135064ffd59a7019f1c`), and the vcpkg submodule at
+  (`d07e37a8b507a250a09696253b41e1a82df0240e`), and the vcpkg submodule at
   `external/vcpkg` contains the port used at that baseline
   (`external/vcpkg/ports/ffmpeg`: build script, configure options and the
   port's own patches). Building the solution reproduces the shipped DLLs.

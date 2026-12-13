@@ -158,7 +158,7 @@ extern "C" {
 		return g_producer ? (int)g_producer->State() : (int)ConnectionState::Idle;
 	}
 
-	// Version string of the FFmpeg libraries actually loaded (e.g. "8.1.2"), for the
+	// Version string of the FFmpeg libraries actually loaded (e.g. "9.1"), for the
 	// About dialog / license notice. Static storage owned by libavutil; never null.
 	__declspec(dllexport) const char* VCam_GetFfmpegVersion()
 	{

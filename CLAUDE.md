@@ -212,7 +212,7 @@ Design points:
   single writer fills the next slot then publishes `latestSlot`+`frameSeq` under the header seqlock,
   then `SetEvent`s the frame-ready event (if it managed to open it; retried at most 1/s).
 - **FFmpeg = LGPL, dynamic, via vcpkg.** Provided by vcpkg manifest mode; vcpkg is a git submodule
-  at `external/vcpkg`, and `vcpkg.json` pins the version via `builtin-baseline` (ffmpeg 8.1.2, LGPL,
+  at `external/vcpkg`, and `vcpkg.json` pins the version via `builtin-baseline` (ffmpeg 9.1, LGPL,
   features `avcodec`/`avformat`/`swscale`). `RTCamNative.vcxproj` imports vcpkg's MSBuild
   props/targets; vcpkg app-locally copies the DLLs into the shared `bin` and the WiX `<Files>` glob
   harvests them into the MSI. `THIRD_PARTY_NOTICES.md` covers the LGPL notice.

@@ -728,7 +728,7 @@ void FfmpegRtspSource::DecodeLoop(std::string url, uint32_t targetW, uint32_t ta
 							// uses our planes if dst->buf[0] is set (otherwise it allocates
 							// its own) — hence the non-owning buffer ref (no-op free). With
 							// it, the d3d11va path av_image_copy2()s staging → slot
-							// (libavutil 8.1 hwcontext.c / hwcontext_d3d11va.c).
+							// (libavutil 8.1–9.1 hwcontext.c / hwcontext_d3d11va.c).
 							const AVHWFramesContext* hwfc = (isHw && frame->hw_frames_ctx)
 								? (const AVHWFramesContext*)frame->hw_frames_ctx->data : nullptr;
 							if (hwfc && targetFrame && hwfc->sw_format == AV_PIX_FMT_NV12 &&

@@ -230,7 +230,7 @@ namespace RTVirtualCamera
         private static extern IntPtr VCam_GetFfmpegVersion();
 
         /// <summary>
-        /// Version of the FFmpeg libraries loaded by RTCamNative (e.g. "8.1.2"), or null
+        /// Version of the FFmpeg libraries loaded by RTCamNative (e.g. "9.1"), or null
         /// if RTCamNative/FFmpeg can't be loaded.
         /// </summary>
         public static string GetFfmpegVersion()
