@@ -353,7 +353,13 @@ void FfmpegRtspSource::DecodeLoop(std::string url, uint32_t targetW, uint32_t ta
 		hwDeviceCtx = nullptr;
 		DebugLog("FfmpegRtspSource::DecodeLoop - d3d11va unavailable, falling back to software decode");
 	}
-	AVFrame* swFrame = av_frame_alloc(); // receives the GPU->CPU download
+
+	AVFrame* swFrame = hwDeviceCtx ? av_frame_alloc() : nullptr;
+	if (hwDeviceCtx && !swFrame)
+	{
+		DebugLog("GPU download frame allocation failed; using software decode");
+		av_buffer_unref(&hwDeviceCtx);
+	}
 
 	// Auto-transport state: unlike libav's "udp+tcp" (which hides which lower
 	// transport won), we drive the fallback ourselves so ActiveTransport() is always
@@ -501,6 +507,16 @@ void FfmpegRtspSource::DecodeLoop(std::string url, uint32_t targetW, uint32_t ta
 
 		AVPacket* pkt = av_packet_alloc();
 		AVFrame* frame = av_frame_alloc();
+		if (!pkt || !frame)
+		{
+			av_frame_free(&frame);
+			av_packet_free(&pkt);
+			avcodec_free_context(&cc);
+			avformat_close_input(&fmt);
+			NoteConnectionLost(AVERROR(ENOMEM), false);
+			SleepInterruptible(kReconnectDelayMs);
+			continue;
+		}
 		SwsContext* sws = nullptr;
 
 		// --- Latency cap ---------------------------------------------------------
@@ -682,6 +698,10 @@ void FfmpegRtspSource::DecodeLoop(std::string url, uint32_t targetW, uint32_t ta
 					{
 						if (!isHw)
 							return frame;
+
+						if (!swFrame)
+							return nullptr;
+
 						int tr = av_hwframe_transfer_data(swFrame, frame, 0);
 						if (tr < 0)
 						{
@@ -703,8 +723,8 @@ void FfmpegRtspSource::DecodeLoop(std::string url, uint32_t targetW, uint32_t ta
 							SWS_FAST_BILINEAR, nullptr, nullptr, nullptr);
 						if (!sws)
 							return false;
-						sws_scale(sws, src->data, src->linesize, 0, src->height, dst, dstLs);
-						return true;
+
+						return sws_scale(sws, src->data, src->linesize, 0, src->height, dst, dstLs) == (int)targetH;
 					};
 
 					bool produced = false; // frame reached its destination (counts as decoded)
@@ -753,12 +773,14 @@ void FfmpegRtspSource::DecodeLoop(std::string url, uint32_t targetW, uint32_t ta
 								}
 								av_frame_unref(targetFrame); // drops the non-owning ref; resets fields
 							}
-							else if (AVFrame* src = toSystemMemory())
+
+							// Also retry via a normal download if wrapping or filling the slot failed.
+							if (!ok)
 							{
-								// Software, other pixel format, or scaling: sws_scale
-								// directly into the slot.
-								ok = scaleInto(src, dst, dstLs);
+								if (AVFrame* src = toSystemMemory())
+									ok = scaleInto(src, dst, dstLs);
 							}
+
 							_target.release(ok);
 							produced = ok;
 						}
@@ -790,7 +812,10 @@ void FfmpegRtspSource::DecodeLoop(std::string url, uint32_t targetW, uint32_t ta
 							DebugLog("FfmpegRtspSource::DecodeLoop - streaming (first frame received)");
 						}
 					}
-					av_frame_unref(swFrame); // no-op unless a GPU download filled it
+
+					if (swFrame)
+						av_frame_unref(swFrame);
+
 					av_frame_unref(frame);
 				}
 			}

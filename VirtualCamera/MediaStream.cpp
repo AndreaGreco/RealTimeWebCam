@@ -141,68 +141,50 @@ HRESULT MediaStream::CopyNv12ToSample(IMFMediaBuffer* dstBuffer, const BYTE* src
 {
 	RETURN_HR_IF_NULL(E_POINTER, dstBuffer);
 	RETURN_HR_IF_NULL(E_POINTER, src);
+	RETURN_HR_IF(E_INVALIDARG, srcPitch < (LONG)width || ((width | height) & 1) != 0);
 	const DWORD cbExpected = width * height * 3 / 2; // NV12
 
-	// Destination: D3D texture via IMF2DBuffer gives the real GPU pitch; else flat copy.
-	HRESULT hrCopy = S_OK;
-	BYTE* pbScan0 = nullptr;
-	LONG  dstPitch = 0;
+	auto copyPlanes = [&](BYTE* y, LONG pitch) -> HRESULT {
+		BYTE* uv = y + (size_t)pitch * height;
+		RETURN_IF_FAILED(MFCopyImage(y, pitch, src, srcPitch, width, height));
+		RETURN_IF_FAILED(MFCopyImage(uv, pitch, src + (size_t)srcPitch * height, srcPitch, width, height / 2));
+		if (_overlayEnabled)
+			DrawOverlayCounter(y, uv, pitch, overlayValue);
+		return S_OK;
+	};
+
+	BYTE* scan = nullptr;
+	DWORD capacity = 0;
+	HRESULT copy, unlock;
 	wil::com_ptr_nothrow<IMF2DBuffer> dst2D;
 	if (SUCCEEDED(dstBuffer->QueryInterface(IID_PPV_ARGS(&dst2D))))
 	{
-		// Prefer a write-only lock: we overwrite the whole frame, so for a D3D texture
-		// sample this skips MF's GPU→CPU readback of the old contents. It also reports
-		// the buffer size, so the copy can be bounded.
-		wil::com_ptr_nothrow<IMF2DBuffer2> dst2D2;
-		BYTE* pbBufStart = nullptr; DWORD cbBuf = 0;
-		const bool sized = SUCCEEDED(dst2D->QueryInterface(IID_PPV_ARGS(&dst2D2)));
-		hrCopy = sized
-			? dst2D2->Lock2DSize(MF2DBuffer_LockFlags_Write, &pbScan0, &dstPitch, &pbBufStart, &cbBuf)
-			: dst2D->Lock2D(&pbScan0, &dstPitch);
-		if (SUCCEEDED(hrCopy) &&
-			(dstPitch < (LONG)width ||
-			 (sized && (ULONGLONG)dstPitch * height * 3 / 2 > cbBuf)))
+		// Prefer a write-only lock to avoid reading the GPU texture back.
+		wil::com_ptr_nothrow<IMF2DBuffer2> sized;
+		BYTE* start = nullptr;
+		LONG pitch = 0;
+		if (SUCCEEDED(dst2D->QueryInterface(IID_PPV_ARGS(&sized))))
 		{
-			// A row or the frame wouldn't fit (or a bottom-up negative pitch): don't write past it.
-			dst2D->Unlock2D();
-			return MF_E_BUFFERTOOSMALL;
+			RETURN_IF_FAILED(sized->Lock2DSize(MF2DBuffer_LockFlags_Write, &scan, &pitch, &start, &capacity));
 		}
-		if (SUCCEEDED(hrCopy))
+		else
 		{
-			// Y plane: height rows of width bytes.
-			MFCopyImage(pbScan0, dstPitch, src, srcPitch, width, height);
-			// UV plane: half height. Src UV follows the Y plane at srcPitch * height.
-			BYTE* pbUV = pbScan0 + dstPitch * (LONG)height;
-			MFCopyImage(pbUV, dstPitch,
-				src + srcPitch * (LONG)height, srcPitch,
-				width, height / 2);
-			if (_overlayEnabled)
-				DrawOverlayCounter(pbScan0, pbUV, dstPitch, overlayValue);
-			dst2D->Unlock2D();
-			dstBuffer->SetCurrentLength(cbExpected);
+			RETURN_IF_FAILED(dst2D->Lock2D(&scan, &pitch));
 		}
+		const bool fits = pitch >= (LONG)width && (!sized ||
+			(scan >= start && (size_t)(scan - start) + (UINT64)pitch * height * 3 / 2 <= capacity));
+		copy = fits ? copyPlanes(scan, pitch) : MF_E_BUFFERTOOSMALL;
+		unlock = dst2D->Unlock2D();
 	}
 	else
 	{
-		BYTE* pbDst = nullptr; DWORD cbDstMax = 0;
-		hrCopy = dstBuffer->Lock(&pbDst, &cbDstMax, nullptr);
-		if (SUCCEEDED(hrCopy) && cbDstMax < cbExpected)
-		{
-			// MFCopyImage writes the full frame regardless: refuse instead of overflowing.
-			dstBuffer->Unlock();
-			return MF_E_BUFFERTOOSMALL;
-		}
-		if (SUCCEEDED(hrCopy))
-		{
-			MFCopyImage(pbDst, (LONG)width, src, srcPitch, width, height);
-			MFCopyImage(pbDst + width * height, (LONG)width,
-				src + srcPitch * (LONG)height, srcPitch,
-				width, height / 2);
-			dstBuffer->Unlock();
-			dstBuffer->SetCurrentLength(cbExpected);
-		}
+		RETURN_IF_FAILED(dstBuffer->Lock(&scan, &capacity, nullptr));
+		copy = capacity >= cbExpected ? copyPlanes(scan, (LONG)width) : MF_E_BUFFERTOOSMALL;
+		unlock = dstBuffer->Unlock();
 	}
-	return hrCopy;
+	RETURN_IF_FAILED(copy);
+	RETURN_IF_FAILED(unlock);
+	return dstBuffer->SetCurrentLength(cbExpected);
 }
 
 namespace
@@ -341,9 +323,11 @@ HRESULT MediaStream::CopyFrameChannelFrame(IMFSample* targetSample)
 	{
 		bool torn = true;
 		const uint64_t firstSeq = fseq;
-		if (acquire() == S_OK &&
-			SUCCEEDED(CopyNv12ToSample(dstBuffer.get(), slot, (LONG)st, w, h, _overlayCounter)))
+		if (acquire() == S_OK)
+		{
+			RETURN_IF_FAILED(CopyNv12ToSample(dstBuffer.get(), slot, (LONG)st, w, h, _overlayCounter));
 			torn = !reader.IsSlotStillValid(fseq);
+		}
 		else
 			fseq = firstSeq; // the buffer still holds the first copy
 		if (torn)
@@ -373,7 +357,7 @@ HRESULT MediaStream::Start(IMFMediaType* type)
 
 	if (!_frameGenerator.HasD3DManager())
 	{
-		LOG_IF_FAILED(_frameGenerator.EnsureRenderTarget(_videoWidth, _videoHeight));
+		RETURN_IF_FAILED(_frameGenerator.EnsureRenderTarget(_videoWidth, _videoHeight));
 	}
 
 	constexpr DWORD kAllocatorSampleCount = 8;
@@ -472,9 +456,10 @@ HRESULT MediaStream::SetD3DManager(IUnknown* manager)
 	// allocator (it may allocate the consumer's samples as GPU textures). We no
 	// longer keep it for a source-side GPU copy — frames now arrive as system-memory
 	// NV12 from the app producer, so the copy is always CPU.
-	_allocator->SetDirectXManager(manager);
-	LOG_IF_FAILED(_frameGenerator.SetD3DManager(manager, _videoWidth, _videoHeight));
-	return S_OK;
+	winrt::slim_lock_guard lock(_lock);
+	RETURN_HR_IF_NULL(MF_E_NOT_INITIALIZED, _allocator.get());
+	RETURN_IF_FAILED(_allocator->SetDirectXManager(manager));
+	return _frameGenerator.SetD3DManager(manager, _videoWidth, _videoHeight);
 }
 
 HRESULT MediaStream::SetVideoConfig(UINT32 width, UINT32 height, UINT32 fpsNum, UINT32 fpsDen, GUID format)
@@ -721,18 +706,8 @@ HRESULT MediaStream::ProduceAndQueue(IUnknown* pToken)
 		// heartbeat is stale (app closed / not decoding yet). Show the synthetic frame
 		// so a disconnected camera doesn't look like a silent stall. The synthetic path
 		// draws the overlay counter itself (Direct2D).
-		IMFSample* rawOut = nullptr;
-		HRESULT hrGen = _frameGenerator.Generate(sample.get(), _format, &rawOut, _overlayEnabled, _overlayCounter);
-		if (SUCCEEDED(hrGen) && rawOut)
-		{
-			outSample.attach(rawOut);
-		}
-		else
-		{
-			// Deliver the allocated sample as-is rather than dropping the request.
-			WINTRACE(L"MediaStream::ProduceAndQueue - synthetic frame failed: 0x%08X, delivering the raw sample", hrGen);
-			outSample = sample;
-		}
+		RETURN_IF_FAILED(_frameGenerator.Generate(sample.get(), _format, &outSample, _overlayEnabled, _overlayCounter));
+		RETURN_HR_IF_NULL(E_UNEXPECTED, outSample.get());
 	}
 
 	if (_overlayEnabled)

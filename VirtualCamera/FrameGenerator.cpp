@@ -108,7 +108,7 @@ HRESULT FrameGenerator::LoadOfflineImage(const std::wstring& path)
 
 HRESULT FrameGenerator::EnsureRenderTarget(UINT width, UINT height)
 {
-	if (!HasD3DManager())
+	if (!HasD3DManager() && (!_bitmap || !_renderTarget || _width != width || _height != height))
 	{
 		// create a D2D1 render target from WIC bitmap
 		wil::com_ptr_nothrow<ID2D1Factory> d2d1Factory;
@@ -132,9 +132,9 @@ HRESULT FrameGenerator::EnsureRenderTarget(UINT width, UINT height)
 	return S_OK;
 }
 
-const bool FrameGenerator::HasD3DManager() const
+bool FrameGenerator::HasD3DManager() const
 {
-	return _texture != nullptr;
+	return _texture && _converter && _renderTarget;
 }
 
 HRESULT FrameGenerator::SetD3DManager(IUnknown* manager, UINT width, UINT height)
@@ -142,11 +142,32 @@ HRESULT FrameGenerator::SetD3DManager(IUnknown* manager, UINT width, UINT height
 	RETURN_HR_IF_NULL(E_POINTER, manager);
 	RETURN_HR_IF(E_INVALIDARG, !width || !height);
 
-	RETURN_IF_FAILED(manager->QueryInterface(&_dxgiManager));
-	RETURN_IF_FAILED(_dxgiManager->OpenDeviceHandle(&_deviceHandle));
+	// Publish only a fully configured target. Discard any previous device on failure.
+	FrameGenerator next;
+	HRESULT hr = next.InitializeGpu(manager, width, height);
+	if (FAILED(hr))
+	{
+		WINTRACE(L"GPU fallback initialization failed: 0x%08X, using WIC", hr);
+		next = FrameGenerator{};
+		hr = next.EnsureRenderTarget(width, height);
+	}
+	if (FAILED(hr))
+		next = FrameGenerator{};
+	next._offlineImagePath = std::move(_offlineImagePath);
+	*this = std::move(next);
+	return hr;
+}
 
+HRESULT FrameGenerator::InitializeGpu(IUnknown* manager, UINT width, UINT height)
+{
+	wil::com_ptr_nothrow<IMFDXGIDeviceManager> dxgi;
+	RETURN_IF_FAILED(manager->QueryInterface(&dxgi));
+	HANDLE handle = nullptr;
+	RETURN_IF_FAILED(dxgi->OpenDeviceHandle(&handle));
 	wil::com_ptr_nothrow<ID3D11Device> device;
-	RETURN_IF_FAILED(_dxgiManager->GetVideoService(_deviceHandle, IID_PPV_ARGS(&device)));
+	HRESULT hr = dxgi->GetVideoService(handle, IID_PPV_ARGS(&device));
+	LOG_IF_FAILED(dxgi->CloseDeviceHandle(handle));
+	RETURN_IF_FAILED(hr);
 
 	// create a texture/surface to write
 	CD3D11_TEXTURE2D_DESC desc
@@ -182,26 +203,30 @@ HRESULT FrameGenerator::SetD3DManager(IUnknown* manager, UINT width, UINT height
 	RETURN_IF_FAILED(_converter->GetAttributes(&atts));
 	TraceMFAttributes(atts.get(), L"VideoProcessorMFT");
 
-	MFT_OUTPUT_STREAM_INFO info{};
-	RETURN_IF_FAILED(_converter->GetOutputStreamInfo(0, &info));
-	WINTRACE(L"FrameGenerator::EnsureRenderTarget CLSID_VideoProcessorMFT flags:0x%08X size:%u alignment:%u", info.dwFlags, info.cbSize, info.cbAlignment);
-
 	wil::com_ptr_nothrow<IMFMediaType> inputType;
 	RETURN_IF_FAILED(MFCreateMediaType(&inputType));
-	inputType->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
-	inputType->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_RGB32);
-	MFSetAttributeSize(inputType.get(), MF_MT_FRAME_SIZE, width, height);
+	RETURN_IF_FAILED(inputType->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video));
+	RETURN_IF_FAILED(inputType->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_RGB32));
+	RETURN_IF_FAILED(MFSetAttributeSize(inputType.get(), MF_MT_FRAME_SIZE, width, height));
 	RETURN_IF_FAILED(_converter->SetInputType(0, inputType.get(), 0));
 
 	wil::com_ptr_nothrow<IMFMediaType> outputType;
 	RETURN_IF_FAILED(MFCreateMediaType(&outputType));
-	outputType->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
-	outputType->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_NV12);
-	MFSetAttributeSize(outputType.get(), MF_MT_FRAME_SIZE, width, height);
+	RETURN_IF_FAILED(outputType->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video));
+	RETURN_IF_FAILED(outputType->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_NV12));
+	RETURN_IF_FAILED(MFSetAttributeSize(outputType.get(), MF_MT_FRAME_SIZE, width, height));
 	RETURN_IF_FAILED(_converter->SetOutputType(0, outputType.get(), 0));
 
 	// make sure the video processor works on GPU
 	RETURN_IF_FAILED(_converter->ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, (ULONG_PTR)manager));
+
+	MFT_OUTPUT_STREAM_INFO info{};
+	RETURN_IF_FAILED(_converter->GetOutputStreamInfo(0, &info));
+	WINTRACE(L"FrameGenerator::InitializeGpu CLSID_VideoProcessorMFT flags:0x%08X size:%u alignment:%u", info.dwFlags, info.cbSize, info.cbAlignment);
+
+	// ProcessOutput below expects the MFT to supply its own sample.
+	RETURN_HR_IF(E_UNEXPECTED, !(info.dwFlags &
+		(MFT_OUTPUT_STREAM_PROVIDES_SAMPLES | MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES)));
 	return S_OK;
 }
 
@@ -236,7 +261,7 @@ HRESULT FrameGenerator::Generate(IMFSample* sample, REFGUID format, IMFSample** 
 
 	// Render the user's offline image (aspect-fit, letterboxed) or, without one,
 	// "Camera IP non connessa" on a dark background (CPU and GPU paths share this step)
-	if (_renderTarget && _textFormat && _dwrite && _whiteBrush)
+	RETURN_HR_IF(E_UNEXPECTED, !_renderTarget || !_textFormat || !_dwrite || !_whiteBrush);
 	{
 		RefreshOfflineImage();
 
@@ -276,45 +301,55 @@ HRESULT FrameGenerator::Generate(IMFSample* sample, REFGUID format, IMFSample** 
 		if (text[0])
 		{
 			wil::com_ptr_nothrow<IDWriteTextLayout> layout;
-			RETURN_IF_FAILED(_dwrite->CreateTextLayout(text, (UINT32)wcslen(text), _textFormat.get(), (FLOAT)_width, (FLOAT)_height, &layout));
+			HRESULT hr = _dwrite->CreateTextLayout(text, (UINT32)wcslen(text), _textFormat.get(), (FLOAT)_width, (FLOAT)_height, &layout);
+			if (FAILED(hr))
+			{
+				_renderTarget->EndDraw();
+				return hr;
+			}
 			_renderTarget->DrawTextLayout(D2D1::Point2F(0, 0), layout.get(), _whiteBrush.get());
 		}
-		_renderTarget->EndDraw();
+		RETURN_IF_FAILED(_renderTarget->EndDraw());
 	}
 
 	// build a sample using either D3D/DXGI (GPU) or WIC (CPU)
 	wil::com_ptr_nothrow<IMFMediaBuffer> mediaBuffer;
 	if (HasD3DManager())
 	{
-		// remove all existing buffers
-		RETURN_IF_FAILED(sample->RemoveAllBuffers());
+		// Keep the allocator's NV12 sample intact even if the MFT fails.
+		wil::com_ptr_nothrow<IMFSample> input;
+		RETURN_IF_FAILED(MFCreateSample(&input));
+		LONGLONG time = 0, duration = 0;
+		RETURN_IF_FAILED(sample->GetSampleTime(&time));
+		RETURN_IF_FAILED(sample->GetSampleDuration(&duration));
+		RETURN_IF_FAILED(input->SetSampleTime(time));
+		RETURN_IF_FAILED(input->SetSampleDuration(duration));
+		RETURN_IF_FAILED(MFCreateDXGISurfaceBuffer(__uuidof(ID3D11Texture2D), _texture.get(), 0, FALSE, &mediaBuffer));
+		RETURN_IF_FAILED(input->AddBuffer(mediaBuffer.get()));
 
-		// create a buffer from this and add to sample
-		RETURN_IF_FAILED(MFCreateDXGISurfaceBuffer(__uuidof(ID3D11Texture2D), _texture.get(), 0, 0, &mediaBuffer));
-		RETURN_IF_FAILED(sample->AddBuffer(mediaBuffer.get()));
-
-		// if we're on GPU & format is not RGB, convert using GPU
 		if (format == MFVideoFormat_NV12)
 		{
-			assert(_converter);
-			RETURN_IF_FAILED(_converter->ProcessInput(0, sample, 0));
-
-			// let converter build the sample for us, note it works because we gave it the D3DManager
-			MFT_OUTPUT_DATA_BUFFER buffer = {};
+			RETURN_IF_FAILED(_converter->ProcessInput(0, input.get(), 0));
+			MFT_OUTPUT_DATA_BUFFER buffer{};
 			DWORD status = 0;
-			RETURN_IF_FAILED(_converter->ProcessOutput(0, 1, &buffer, &status));
-			*outSample = buffer.pSample;
+			HRESULT hr = _converter->ProcessOutput(0, 1, &buffer, &status);
+			if (buffer.pEvents) buffer.pEvents->Release();
+			wil::com_ptr_nothrow<IMFSample> output;
+			output.attach(buffer.pSample);
+			RETURN_IF_FAILED(hr);
+			RETURN_HR_IF_NULL(E_UNEXPECTED, output.get());
+			*outSample = output.detach();
 		}
 		else
 		{
-			sample->AddRef();
-			*outSample = sample;
+			*outSample = input.detach();
 		}
 
 		_frame++;
 		return S_OK;
 	}
 
+	RETURN_HR_IF_NULL(E_UNEXPECTED, _bitmap.get());
 	RETURN_IF_FAILED(sample->GetBufferByIndex(0, &mediaBuffer));
 	wil::com_ptr_nothrow<IMF2DBuffer2> buffer2D;
 	BYTE* scanline;
@@ -324,54 +359,34 @@ HRESULT FrameGenerator::Generate(IMFSample* sample, REFGUID format, IMFSample** 
 	RETURN_IF_FAILED(mediaBuffer->QueryInterface(IID_PPV_ARGS(&buffer2D)));
 	RETURN_IF_FAILED(buffer2D->Lock2DSize(MF2DBuffer_LockFlags_Write, &scanline, &pitch, &start, &length));
 
-	wil::com_ptr_nothrow<IWICBitmapLock> lock;
-	auto hr = _bitmap->Lock(nullptr, WICBitmapLockRead, &lock);
-	// now we're using regular COM macros because we want to be sure to unlock (or we could use try/catch)
-	if (SUCCEEDED(hr))
-	{
-		UINT w, h;
-		hr = lock->GetSize(&w, &h);
-		if (SUCCEEDED(hr))
+	auto copyBitmap = [&]() -> HRESULT {
+		wil::com_ptr_nothrow<IWICBitmapLock> lock;
+		RETURN_IF_FAILED(_bitmap->Lock(nullptr, WICBitmapLockRead, &lock));
+		UINT stride = 0, size = 0;
+		WICInProcPointer pixels = nullptr;
+		RETURN_IF_FAILED(lock->GetStride(&stride));
+		RETURN_IF_FAILED(lock->GetDataPointer(&size, &pixels));
+		RETURN_HR_IF(MF_E_BUFFERTOOSMALL, scanline < start || (size_t)(scanline - start) > length);
+		const DWORD available = length - (DWORD)(scanline - start);
+		if (format == MFVideoFormat_NV12)
 		{
-			UINT wicStride;
-			hr = lock->GetStride(&wicStride);
-			if (SUCCEEDED(hr))
-			{
-				UINT wicSize;
-				WICInProcPointer wicPointer;
-				hr = lock->GetDataPointer(&wicSize, &wicPointer);
-				if (SUCCEEDED(hr))
-				{
-					//WINTRACE(L"WIC stride:%u WIC size:%u MF pitch:%u MF length:%u frame:%u format:%s", wicStride, wicSize, pitch, length, _frame, GUID_ToStringW(format).c_str());
-					if (format == MFVideoFormat_NV12)
-					{
-						// note we could use MF's converter too
-						hr = RGB32ToNV12(wicPointer, wicSize, wicStride, w, h, scanline, length, pitch);
-					}
-					else
-					{
-						hr = (wicSize != length || wicStride != pitch) ? E_FAIL : S_OK;
-						if (SUCCEEDED(hr))
-						{
-							if (assert_true(wicPointer)) // WIC annotation is currently wrong on GetDataPointer wicPointer arg
-							{
-								CopyMemory(scanline, wicPointer, length);
-							}
-						}
-					}
-
-					if (SUCCEEDED(hr))
-					{
-						_frame++;
-						sample->AddRef();
-						*outSample = sample;
-					}
-				}
-			}
+			RETURN_HR_IF(E_INVALIDARG, ((_width | _height) & 1) != 0);
+			RETURN_HR_IF(MF_E_BUFFERTOOSMALL, pitch < (LONG)_width ||
+				(UINT64)pitch * _height * 3 / 2 > available);
+			return RGB32ToNV12(pixels, size, stride, _width, _height, scanline, available, pitch);
 		}
-		lock.reset();
-	}
-
-	buffer2D->Unlock2D();
-	return hr;
+		RETURN_HR_IF(E_FAIL, size != available || stride != (UINT)pitch);
+		CopyMemory(scanline, pixels, size);
+		return S_OK;
+	};
+	const HRESULT hr = copyBitmap();
+	const HRESULT unlock = buffer2D->Unlock2D();
+	RETURN_IF_FAILED(hr);
+	RETURN_IF_FAILED(unlock);
+	if (format == MFVideoFormat_NV12)
+		RETURN_IF_FAILED(mediaBuffer->SetCurrentLength(_width * _height * 3 / 2));
+	_frame++;
+	sample->AddRef();
+	*outSample = sample;
+	return S_OK;
 }

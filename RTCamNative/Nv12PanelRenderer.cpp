@@ -198,7 +198,9 @@ void Nv12PanelRenderer::RenderLoop()
 		int srcStride[4] = { (int)w, (int)w, 0, 0 };
 		uint8_t* dstData[4] = { _bgra.data(), nullptr, nullptr, nullptr };
 		int dstLines[4] = { dstStride, 0, 0, 0 };
-		sws_scale(_swsBgra, srcData, srcStride, 0, (int)h, dstData, dstLines);
+
+		if (sws_scale(_swsBgra, srcData, srcStride, 0, (int)h, dstData, dstLines) != dh)
+			continue;
 
 		HDC winDC = GetDC(hwnd);
 		if (!winDC)
