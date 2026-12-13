@@ -5,7 +5,7 @@
 	<?include Version.g.wxi ?>
 
 	<Package Name="RTVirtualCamera"
-			 Manufacturer="RTVirtualCamera"
+			 Manufacturer="Andrea Greco"
 			 Version="$(BuildVersion)"
 			 InstallerVersion="500"
 			 UpgradeCode="e562ae5c-6739-11f1-a64b-80fa5b84a72b"
