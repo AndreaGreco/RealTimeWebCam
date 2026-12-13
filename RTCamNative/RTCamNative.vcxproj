@@ -69,6 +69,12 @@
     <VcpkgInstalledDir>$(SolutionDir)vcpkg_installed\</VcpkgInstalledDir>
     <VcpkgTriplet>x64-windows</VcpkgTriplet>
     <VcpkgUseStatic>false</VcpkgUseStatic>
+    <!-- Deploy the DLLs with applocal.ps1, not the built-in `vcpkg z-applocal`: the
+         latter records the SOURCE paths (vcpkg_installed\...\bin\*.dll) in the
+         project's write tlog, so every Clean/Rebuild deleted the FFmpeg DLLs from
+         vcpkg_installed, and the following builds silently shipped without them.
+         applocal.ps1 records the deployed copies in $(OutDir) instead. -->
+    <VcpkgXUseBuiltInApplocalDeps>false</VcpkgXUseBuiltInApplocalDeps>
   </PropertyGroup>
   <Import Project="$(SolutionDir)external\vcpkg\scripts\buildsystems\msbuild\vcpkg.props"
           Condition="Exists('$(SolutionDir)external\vcpkg\scripts\buildsystems\msbuild\vcpkg.props')" />
