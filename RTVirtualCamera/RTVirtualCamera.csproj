@@ -101,6 +101,14 @@
     </EmbeddedResource>
   </ItemGroup>
 
+  <!-- The files this project puts in the output folder (the self-contained closure:
+       app, runtime pack, satellites, deps/runtimeconfig), relative to it. Called by
+       Setup.wixproj to verify the folder it harvests holds nothing else. The publish
+       list is the SDK's own computation of that set and needs no build to evaluate. -->
+  <Target Name="GetInstallerFileList"
+          DependsOnTargets="ComputeResolvedFilesToPublishList"
+          Returns="@(ResolvedFileToPublish)" />
+
   <Import Project="..\build\GitVersion.targets" />
 
 </Project>

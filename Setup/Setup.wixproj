@@ -1,4 +1,4 @@
-﻿<Project Sdk="WixToolset.Sdk/7.0.0">
+<Project Sdk="WixToolset.Sdk/7.0.0">
   <PropertyGroup>
     <!-- MSI filename: RT-VirtualCam-Setup.msi (default would be the project name, Setup). -->
     <OutputName>RT-VirtualCam-Setup</OutputName>
@@ -15,4 +15,51 @@
     <ProjectReference Include="..\VirtualCamera\VCamSampleSource.vcxproj" />
   </ItemGroup>
   <Import Project="..\build\GitVersion.targets" />
+
+  <!--
+    Package.wxs harvests the whole shared output folder (<Files Include="...**">), so
+    whatever happens to be lying there ends up in the MSI. Before compiling, check the
+    folder holds exactly what this build produces, and fail otherwise:
+      - unexpected files (left over from older builds, e.g. a previous .NET runtime's
+        mscordaccore_*): fail, start from a clean output folder;
+      - missing FFmpeg DLLs (vcpkg didn't deploy them): fail, the MSI would install an
+        app that can't load RTCamNative.dll.
+    Expected = the C# project's own list (GetInstallerFileList: app + self-contained
+    runtime), its satellite resources, the two native DLLs, the DLLs vcpkg deployed
+    (vcpkg.applocal.log). Ignored = what Package.wxs excludes anyway (keep in sync).
+  -->
+  <Target Name="VerifyHarvestFolder" BeforeTargets="CoreCompile">
+    <PropertyGroup>
+      <_HarvestDir>$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)..\bin\$(Platform)\$(Configuration)\'))</_HarvestDir>
+      <_AppLocalLog>$(MSBuildThisFileDirectory)..\RTCamNative\$(Platform)\$(Configuration)\vcpkg.applocal.log</_AppLocalLog>
+    </PropertyGroup>
+
+    <MSBuild Projects="..\RTVirtualCamera\RTVirtualCamera.csproj"
+             Targets="GetInstallerFileList"
+             Properties="Configuration=$(Configuration);Platform=$(Platform)">
+      <Output TaskParameter="TargetOutputs" ItemName="_ManagedOutput" />
+    </MSBuild>
+    <ReadLinesFromFile File="$(_AppLocalLog)" Condition="Exists('$(_AppLocalLog)')">
+      <Output TaskParameter="Lines" ItemName="_AppLocalDll" />
+    </ReadLinesFromFile>
+
+    <ItemGroup>
+      <_Expected Include="@(_ManagedOutput->'$(_HarvestDir)%(RelativePath)')" />
+      <_Expected Include="$(_HarvestDir)*\RTVirtualCamera.resources.dll" />
+      <_Expected Include="$(_HarvestDir)RTCamNative.dll;$(_HarvestDir)VirtualCamera.dll" />
+      <_Expected Include="@(_AppLocalDll->'$(_HarvestDir)%(Filename)%(Extension)')" />
+
+      <_Unexpected Include="$(_HarvestDir)**\*"
+                   Exclude="@(_Expected);$(_HarvestDir)**\*.pdb;$(_HarvestDir)**\*.lib;$(_HarvestDir)**\*.exp;$(_HarvestDir)**\*.metagen;$(_HarvestDir)**\*.xml;$(_HarvestDir)**\*.log;$(_HarvestDir)**\settings.json" />
+
+      <_FfmpegDll Include="$(_HarvestDir)avcodec-*.dll;$(_HarvestDir)avformat-*.dll;$(_HarvestDir)avutil-*.dll;$(_HarvestDir)swscale-*.dll" />
+    </ItemGroup>
+
+    <Error Condition="'@(_ManagedOutput)' == ''"
+           Text="Could not get the RTVirtualCamera output file list; refusing to harvest $(_HarvestDir) unchecked." />
+    <Error Condition="'@(_Unexpected)' != ''"
+           Text="The output folder is not clean: these files are not produced by this build and would be packaged into the MSI. Delete $(_HarvestDir) and rebuild.%0A  @(_Unexpected->'%(RecursiveDir)%(Filename)%(Extension)', '%0A  ')" />
+    <Error Condition="'@(_FfmpegDll->Count())' != '4'"
+           Text="Expected exactly one avcodec/avformat/avutil/swscale DLL in $(_HarvestDir), found: @(_FfmpegDll->'%(Filename)%(Extension)', ', '). vcpkg did not deploy FFmpeg (or left two versions behind)." />
+  </Target>
 </Project>

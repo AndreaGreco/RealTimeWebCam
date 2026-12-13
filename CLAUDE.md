@@ -222,6 +222,10 @@ Design points:
   features `avcodec`/`avformat`/`swscale`). `RTCamNative.vcxproj` imports vcpkg's MSBuild
   props/targets; vcpkg app-locally copies the DLLs into the shared `bin` and the WiX `<Files>` glob
   harvests them into the MSI. `THIRD_PARTY_NOTICES.md` covers the LGPL notice.
+  RTCamNative sets `VcpkgXUseBuiltInApplocalDeps=false` (the built-in `z-applocal` logs the
+  *source* DLLs in the write tlog, so a Clean deleted them from `vcpkg_installed`).
+  `Setup.wixproj`'s `VerifyHarvestFolder` fails the MSI build if the output folder holds files this
+  build doesn't produce (stale leftovers) or lacks the FFmpeg DLLs.
 
 ### Latency handling (in `FfmpegRtspSource`)
 
