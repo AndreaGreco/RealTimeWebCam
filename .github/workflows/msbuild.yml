@@ -40,7 +40,7 @@ jobs:
         submodules: recursive   # external/vcpkg is a submodule; required for the FFmpeg engine
 
     - name: Add MSBuild to PATH
-      uses: microsoft/setup-msbuild@v1.0.2
+      uses: microsoft/setup-msbuild@v2
 
     - name: Bootstrap vcpkg
       shell: cmd

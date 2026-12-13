@@ -24,7 +24,7 @@ jobs:
           submodules: recursive # external/vcpkg is a submodule; required for the FFmpeg engine
 
       - name: Add MSBuild to PATH
-        uses: microsoft/setup-msbuild@v1.0.2
+        uses: microsoft/setup-msbuild@v2
 
       - name: Bootstrap vcpkg
         shell: cmd
@@ -49,7 +49,13 @@ jobs:
         run: |
           $msi = Get-ChildItem -Recurse -Filter 'RT-VirtualCam-Setup.msi' | Select-Object -First 1
           if (-not $msi) { throw 'MSI non trovato dopo la build' }
+          # SHA256 next to the MSI, in the sha256sum format ("<hash>  <file>"), so a
+          # download can be checked with Get-FileHash or sha256sum -c.
+          $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $msi.FullName).Hash.ToLowerInvariant()
+          $sha = "$($msi.FullName).sha256"
+          [System.IO.File]::WriteAllText($sha, "$hash  $($msi.Name)`n")
           "path=$($msi.FullName)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "sha=$sha" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
 
       - name: Extract changelog section
         id: changelog
@@ -61,5 +67,7 @@ jobs:
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          files: ${{ steps.msi.outputs.path }}
+          files: |
+            ${{ steps.msi.outputs.path }}
+            ${{ steps.msi.outputs.sha }}
           body: ${{ steps.changelog.outputs.changes }}
