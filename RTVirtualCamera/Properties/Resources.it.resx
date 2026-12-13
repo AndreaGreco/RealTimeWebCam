@@ -581,4 +581,7 @@ Codice sorgente e licenza: vedi il repository del progetto.</value>
   <data name="VirtualCamera_StoppedPersistent" xml:space="preserve">
     <value>Streaming interrotto. La videocamera virtuale resta registrata e mostra l'immagine offline finché non viene riavviata.</value>
   </data>
+  <data name="FormClose" xml:space="preserve">
+    <value>Confermi che vuoi chiudere?</value>
+  </data>
 </root>

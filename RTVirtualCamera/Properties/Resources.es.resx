@@ -572,4 +572,7 @@ Código fuente y licencia: ver el repositorio del proyecto.</value>
   <data name="VirtualCamera_StoppedPersistent" xml:space="preserve">
     <value>Transmisión detenida. La cámara virtual sigue registrada y muestra la imagen sin conexión hasta que se vuelva a iniciar.</value>
   </data>
+  <data name="FormClose" xml:space="preserve">
+    <value>¿Seguro que quieres cerrar la aplicación?</value>
+  </data>
 </root>

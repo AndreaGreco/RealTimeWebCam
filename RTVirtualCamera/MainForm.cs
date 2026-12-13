@@ -1342,5 +1342,19 @@ namespace RTVirtualCamera
             About formAbout = new About();
             formAbout.ShowDialog(this);
         }
+
+        private void MainForm_FormClosing(object sender, FormClosingEventArgs e)
+        {
+            // Only ask when the user closes the window: Windows shutdown/logoff, Task Manager
+            // or Application.Exit must not be blocked by a modal prompt.
+            if (e.CloseReason != CloseReason.UserClosing)
+                return;
+
+            var result = MessageBox.Show(this, AppStrings.Get("FormClose"), AppStrings.Get("App_Title"),
+                             MessageBoxButtons.YesNo,
+                             MessageBoxIcon.Question);
+
+            e.Cancel = (result != DialogResult.Yes);
+        }
     }
 }

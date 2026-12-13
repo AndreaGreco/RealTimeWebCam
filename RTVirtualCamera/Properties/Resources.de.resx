@@ -572,4 +572,7 @@ Quellcode und Lizenz: siehe Projekt-Repository.</value>
   <data name="VirtualCamera_StoppedPersistent" xml:space="preserve">
     <value>Streaming gestoppt. Die virtuelle Kamera bleibt registriert und zeigt das Offline-Bild, bis sie erneut gestartet wird.</value>
   </data>
+  <data name="FormClose" xml:space="preserve">
+    <value>Möchten Sie die Anwendung wirklich schließen?</value>
+  </data>
 </root>

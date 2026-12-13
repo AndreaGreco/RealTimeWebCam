@@ -386,6 +386,7 @@ namespace RTVirtualCamera
             Name = "MainForm";
             StartPosition = FormStartPosition.CenterScreen;
             Text = "VirtualCam Config";
+            FormClosing += MainForm_FormClosing;
             Load += MainForm_Load;
             menuStrip1.ResumeLayout(false);
             menuStrip1.PerformLayout();

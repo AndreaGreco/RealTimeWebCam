@@ -207,6 +207,15 @@ namespace RTVirtualCamera.Properties {
         }
         
         /// <summary>
+        ///   Cerca una stringa localizzata simile a Do you want to close?.
+        /// </summary>
+        internal static string FormClose {
+            get {
+                return ResourceManager.GetString("FormClose", resourceCulture);
+            }
+        }
+        
+        /// <summary>
         ///   Cerca una stringa localizzata simile a FFmpeg documentation.
         /// </summary>
         internal static string Guide_FfmpegDocLink {
