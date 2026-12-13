@@ -40,7 +40,7 @@ bool FrameChannelWriter::EnsureOpen()
 	if (!mapping)
 		return false; // not created yet (or access denied) — caller retries
 
-	void* view = MapViewOfFile(mapping, FILE_MAP_WRITE | FILE_MAP_READ, 0, 0, 0);
+	void* view = MapViewOfFile(mapping, FILE_MAP_WRITE | FILE_MAP_READ, 0, 0, VCamFrameChannel_MaxMappingSize());
 	if (!view)
 	{
 		CloseHandle(mapping);
@@ -50,10 +50,8 @@ bool FrameChannelWriter::EnsureOpen()
 	auto* header = static_cast<VCamFrameChannelHeader*>(view);
 	// The Frame Server stamps the header before the app can meaningfully write.
 	// If it looks half-initialized, back off and retry on the next call.
-	if (header->structVersion != VCAM_FRAMES_STRUCT_VERSION ||
-		header->width == 0 || header->height == 0 ||
-		header->slotCount == 0 || header->slotCount > 16 ||
-		header->bytesPerSlot == 0)
+	VCamFrameChannelHeader snapshot{};
+	if (!VCamFrameChannel_Snapshot(header, snapshot))
 	{
 		UnmapViewOfFile(view);
 		CloseHandle(mapping);
@@ -96,33 +94,17 @@ bool FrameChannelWriter::BeginWrite(uint32_t width, uint32_t height, uint8_t* da
 	if (!_header || !data || !linesize)
 		return false;
 
-	// Snapshot the header geometry once: the Frame Server may re-stamp it at any
-	// time (re-activation with a different config), so every bound below comes
-	// from this single read, never from _header again.
-	const uint32_t hdrWidth = _header->width;
-	const uint32_t hdrHeight = _header->height;
-	const uint32_t dstStride = _header->stride; // writer/reader agree: tightly packed (stride == width)
-	const uint32_t slotCount = _header->slotCount;
-	const uint32_t bytesPerSlot = _header->bytesPerSlot;
-
-	// The caller's frame is exactly width x height. If the header asks for another
-	// geometry (or is inconsistent), writing header-sized rows would read past the
-	// source or write past the section — skip the frame instead.
-	const bool geometryOk =
-		width == hdrWidth && height == hdrHeight &&
-		dstStride >= width &&
-		slotCount != 0 && slotCount <= 16 &&
-		VCamFrameChannel_Nv12Bytes(width, height) <= bytesPerSlot &&
-		(uint64_t)dstStride * height * 3u / 2u <= bytesPerSlot &&
-		VCAM_FRAMES_HEADER_BYTES + (uint64_t)slotCount * bytesPerSlot <= VCamFrameChannel_MaxMappingSize();
-	if (!geometryOk)
+	VCamFrameChannelHeader snapshot{};
+	if (!VCamFrameChannel_Snapshot(_header, snapshot))
+		return false;
+	if (width != snapshot.width || height != snapshot.height)
 	{
 		if (!_geometryMismatch)
 		{
 			char msg[192];
 			sprintf_s(msg, "FrameChannelWriter::BeginWrite - geometry mismatch, skipping frames "
 				"(frame %ux%u, header %ux%u stride=%u slots=%u bytesPerSlot=%u)",
-				width, height, hdrWidth, hdrHeight, dstStride, slotCount, bytesPerSlot);
+				width, height, snapshot.width, snapshot.height, snapshot.stride, snapshot.slotCount, snapshot.bytesPerSlot);
 			DebugLog(msg);
 			_geometryMismatch = true;
 		}
@@ -134,19 +116,11 @@ bool FrameChannelWriter::BeginWrite(uint32_t width, uint32_t height, uint8_t* da
 		_geometryMismatch = false;
 	}
 
-	// Choose the next ring slot. Only this thread writes latestSlot, so a plain
-	// read is fine. Treat the initial -1 (or an out-of-range index left by a
-	// re-stamp with fewer slots) as "start at slot 0".
-	long cur = _header->latestSlot;
-	uint32_t next = (cur < 0 || (uint32_t)cur >= slotCount) ? 0u : ((uint32_t)cur + 1u) % slotCount;
-
-	// Same arithmetic as VCamFrameChannel_SlotPtr, but on the snapshotted bytesPerSlot.
-	uint8_t* dst = reinterpret_cast<uint8_t*>(_header) + VCAM_FRAMES_HEADER_BYTES
-		+ (size_t)next * bytesPerSlot;
-	data[0] = dst;                               // Y plane: height rows
-	data[1] = dst + (size_t)dstStride * height;  // interleaved UV plane: height/2 rows
-	linesize[0] = (int)dstStride;
-	linesize[1] = (int)dstStride;
+	const uint32_t next = uint32_t(snapshot.latestSlot + 1) % snapshot.slotCount;
+	data[0] = VCamFrameChannel_SlotPtr(_header, next, snapshot.bytesPerSlot);
+	data[1] = data[0] + uint64_t(snapshot.stride) * height;
+	linesize[0] = linesize[1] = int(snapshot.stride);
+	_pendingSeq = snapshot.publishSeq;
 	_pendingSlot = (long)next;
 	return true;
 }
@@ -163,10 +137,10 @@ void FrameChannelWriter::CommitWrite()
 	const long slot = _pendingSlot;
 	_pendingSlot = -1;
 
-	// Publish under the header seqlock: bump odd, update metadata, bump even. The
-	// pixels are in a slot the reader is not currently reading (triple buffering),
-	// so only the small metadata needs the lock.
-	InterlockedIncrement(&_header->publishSeq); // -> odd
+	// A reset advances publishSeq even for identical geometry. Never retry
+	// with a newer sequence: these pixels belong to the old snapshot.
+	if (!VCamFrameChannel_TryClaim(_header, _pendingSeq))
+		return;
 	_header->latestSlot = slot;
 	_header->frameSeq++;
 	_header->framesWritten++;

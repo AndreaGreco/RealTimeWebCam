@@ -26,6 +26,7 @@ int FfmpegPreviewPlayer::initialize()
 		return -1;
 	}
 
+	_hasStreamInfo = false;
 	FfmpegProbeInfo probe = FfmpegRtspSource::Probe(_url);
 	if (!probe.valid)
 	{
@@ -65,9 +66,11 @@ int FfmpegPreviewPlayer::play()
 	if (_playing.load())
 		return 0;
 
-	// Decode at the source's native size when known; the renderer fits it to the panel.
-	uint32_t w = (_hasStreamInfo && _streamInfo.width > 0) ? _streamInfo.width : 1920;
-	uint32_t h = (_hasStreamInfo && _streamInfo.height > 0) ? _streamInfo.height : 1080;
+	// Only start the renderer after a successful, geometry-checked probe.
+	if (!_hasStreamInfo)
+		return -2;
+	const uint32_t w = _streamInfo.width;
+	const uint32_t h = _streamInfo.height;
 
 	_received.store(0);
 
@@ -82,8 +85,7 @@ int FfmpegPreviewPlayer::play()
 			OnFrame(y, sy, uv, suv, fw, fh);
 		};
 
-	if (!_source.Start(_url, w, h, _hasStreamInfo ? _streamInfo.fpsNum : 30,
-	                   _hasStreamInfo ? _streamInfo.fpsDen : 1, sink))
+	if (!_source.Start(_url, w, h, _streamInfo.fpsNum, _streamInfo.fpsDen, sink))
 	{
 		DebugLog("FfmpegPreviewPlayer::play - failed to start decode core");
 		_renderer.Stop(); // unwind the render thread we just started

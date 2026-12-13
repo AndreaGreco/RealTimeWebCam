@@ -1,6 +1,7 @@
 #include "FfmpegRtspSource.h"
 #include "Logger.h"
 #include <windows.h>
+#include "../Shared/VCamFrameChannel.h"
 #include <sstream>
 #include <cstring>
 #include <atomic>
@@ -208,7 +209,7 @@ FfmpegProbeInfo FfmpegRtspSource::Probe(const std::wstring& rtspUrl)
 			info.fpsNum = (uint32_t)(fr.num > 0 ? fr.num : 30);
 			info.fpsDen = (uint32_t)(fr.den > 0 ? fr.den : 1);
 			info.codecId = (int)par->codec_id;
-			info.valid = (info.width > 0 && info.height > 0);
+			info.valid = VCamFrameChannel_ValidGeometry(info.width, info.height);
 
 			// Connection characteristics for the UI. Bitrate is often 0 on live RTSP
 			// (the SDP rarely advertises one); fall back to the container total.
@@ -272,7 +273,7 @@ bool FfmpegRtspSource::Start(const std::wstring& rtspUrl, uint32_t targetWidth, 
 
 bool FfmpegRtspSource::StartThread(const std::wstring& rtspUrl, uint32_t targetWidth, uint32_t targetHeight)
 {
-	if (rtspUrl.empty() || targetWidth == 0 || targetHeight == 0)
+	if (rtspUrl.empty() || !VCamFrameChannel_ValidGeometry(targetWidth, targetHeight))
 	{
 		_sink = nullptr;
 		_target = FrameTarget{};

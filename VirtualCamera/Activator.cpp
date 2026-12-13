@@ -42,7 +42,7 @@ STDMETHODIMP Activator::ActivateObject(REFIID riid, void** ppv)
 		}
 	}
 
-	LOG_IF_FAILED(vcam_media_source->SetupCameraSettings(this));
+	RETURN_IF_FAILED(vcam_media_source->SetupCameraSettings(this));
 	hr = vcam_media_source->Initialize(this);
 	if (FAILED(hr))
 		WINTRACE(L"Activator::ActivateObject - Initialize failed: 0x%08X (no RTSP, black frames)", hr);

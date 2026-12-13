@@ -1,5 +1,6 @@
 #pragma once
-#include <guiddef.h>
+#include <mfapi.h>
+#include <atomic>
 #include <cstdint>
 #include <cstddef>
 
@@ -30,8 +31,8 @@
 // odd→even, same idiom as VCamStats.h). With 3 slots and one reader the writer
 // has ~2 frames of headroom before it revisits a slot the reader might still be
 // copying, so a plain memcpy read needs no lock on the pixels themselves — only
-// the small header metadata is seqlock-protected. Exactly one writer makes this
-// safe without a heavier primitive.
+// the small header metadata is seqlock-protected. Reset and commit both claim an even
+// publishSeq by compare-exchange. Never clear a reused section outside that protocol.
 //
 // Frame-ready event (VCAM_FRAMES_EVENT_NAME): an auto-reset Global\ event the
 // writer signals after each publish, so the reader can deliver on arrival instead
@@ -93,37 +94,60 @@ struct VCamFrameChannelHeader
 static_assert(sizeof(VCamFrameChannelHeader) <= VCAM_FRAMES_HEADER_BYTES,
 	"VCamFrameChannelHeader must fit in the reserved header page");
 
-// NV12 byte size for a tightly-packed (stride == width) frame — the real payload.
-inline uint32_t VCamFrameChannel_Nv12Bytes(uint32_t width, uint32_t height)
+inline bool VCamFrameChannel_ValidGeometry(uint32_t width, uint32_t height)
 {
-	return width * height * 3u / 2u;
+	return width && height && !((width | height) & 1u)
+		&& width <= VCAM_FRAMES_MAX_WIDTH && height <= VCAM_FRAMES_MAX_HEIGHT;
 }
 
-// Slot size for the given geometry: the NV12 payload rounded up to whole pages, so
-// consecutive slots stay page-aligned.
-inline uint32_t VCamFrameChannel_SlotBytes(uint32_t width, uint32_t height)
+// All size calculations take validated geometry.
+inline constexpr uint64_t VCamFrameChannel_SlotBytes(uint32_t width, uint32_t height)
 {
-	return (VCamFrameChannel_Nv12Bytes(width, height) + VCAM_FRAMES_PAGE_BYTES - 1u)
-		/ VCAM_FRAMES_PAGE_BYTES * VCAM_FRAMES_PAGE_BYTES;
+	const uint64_t payload = uint64_t(width) * height * 3 / 2;
+	return (payload + VCAM_FRAMES_PAGE_BYTES - 1) / VCAM_FRAMES_PAGE_BYTES * VCAM_FRAMES_PAGE_BYTES;
 }
 
-// Total mapping size for the given geometry: header page + all slots.
-inline uint32_t VCamFrameChannel_MappingSize(uint32_t width, uint32_t height)
+inline constexpr uint64_t VCamFrameChannel_MaxMappingSize()
 {
-	return VCAM_FRAMES_HEADER_BYTES
-		+ VCAM_FRAMES_SLOT_COUNT * VCamFrameChannel_SlotBytes(width, height);
+	return VCAM_FRAMES_HEADER_BYTES + VCAM_FRAMES_SLOT_COUNT
+		* VCamFrameChannel_SlotBytes(VCAM_FRAMES_MAX_WIDTH, VCAM_FRAMES_MAX_HEIGHT);
 }
 
-// Fixed size the reader always creates the mapping with (see VCAM_FRAMES_MAX_* above).
-inline uint32_t VCamFrameChannel_MaxMappingSize()
+static_assert(VCamFrameChannel_MaxMappingSize() <= UINT32_MAX, "Mapping must fit in a DWORD");
+static_assert(offsetof(VCamFrameChannelHeader, publishSeq) % alignof(long) == 0, "Interlocked sequence must be aligned");
+
+// Both sides map exactly MaxMappingSize bytes. Only use the validated local
+// snapshot for addressing, even if a reactivation follows immediately.
+inline bool VCamFrameChannel_Snapshot(const VCamFrameChannelHeader* header, VCamFrameChannelHeader& local)
 {
-	return VCamFrameChannel_MappingSize(VCAM_FRAMES_MAX_WIDTH, VCAM_FRAMES_MAX_HEIGHT);
+	for (int attempt = 0; attempt < 8; ++attempt)
+	{
+		const long seq = header->publishSeq;
+		if (seq & 1)
+			continue;
+		std::atomic_thread_fence(std::memory_order_acquire);
+		local = *header;
+		std::atomic_thread_fence(std::memory_order_acquire);
+		if (seq != header->publishSeq || seq != local.publishSeq)
+			continue;
+
+		return local.structVersion == VCAM_FRAMES_STRUCT_VERSION
+			&& VCamFrameChannel_ValidGeometry(local.width, local.height)
+			&& local.format == MFVideoFormat_NV12 && local.stride == local.width
+			&& local.slotCount == VCAM_FRAMES_SLOT_COUNT
+			&& local.bytesPerSlot == VCamFrameChannel_SlotBytes(local.width, local.height)
+			&& VCAM_FRAMES_HEADER_BYTES + uint64_t(local.slotCount) * local.bytesPerSlot <= VCamFrameChannel_MaxMappingSize()
+			&& local.latestSlot >= -1 && local.latestSlot < long(VCAM_FRAMES_SLOT_COUNT);
+	}
+	return false;
 }
 
-// Pointer to slot i within a mapped header. The caller guarantees i < slotCount
-// and that the mapping is at least VCamFrameChannel_MappingSize bytes.
-inline uint8_t* VCamFrameChannel_SlotPtr(VCamFrameChannelHeader* header, uint32_t i)
+inline uint8_t* VCamFrameChannel_SlotPtr(VCamFrameChannelHeader* base, uint32_t index, uint32_t bytesPerSlot)
 {
-	uint8_t* base = reinterpret_cast<uint8_t*>(header) + VCAM_FRAMES_HEADER_BYTES;
-	return base + (size_t)i * header->bytesPerSlot;
+	return reinterpret_cast<uint8_t*>(base) + VCAM_FRAMES_HEADER_BYTES + uint64_t(index) * bytesPerSlot;
+}
+
+inline bool VCamFrameChannel_TryClaim(VCamFrameChannelHeader* header, long seq)
+{
+	return !(seq & 1) && InterlockedCompareExchange(&header->publishSeq, seq | 1L, seq) == seq;
 }

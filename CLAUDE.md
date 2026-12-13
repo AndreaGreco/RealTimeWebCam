@@ -213,7 +213,10 @@ Design points:
   the header, so it survives resolution changes across sessions without a resize.
 - **Triple-buffered, seqlock-published.** Ring of `VCAM_FRAMES_SLOT_COUNT` (3) NV12 slots; the
   single writer fills the next slot then publishes `latestSlot`+`frameSeq` under the header seqlock,
-  then `SetEvent`s the frame-ready event (if it managed to open it; retried at most 1/s).
+  then `SetEvent`s the frame-ready event (if it managed to open it, retried at most 1/s).
+  Both reset and commit claim an even `publishSeq` by compare-exchange. Commit must match
+  the sequence captured at BeginWrite, so even a same-size reset invalidates a pending write.
+  Reset advances `frameSeq` by a full ring and clears `framesWritten` for the new session.
 - **FFmpeg = LGPL, dynamic, via vcpkg.** Provided by vcpkg manifest mode; vcpkg is a git submodule
   at `external/vcpkg`, and `vcpkg.json` pins the version via `builtin-baseline` (ffmpeg 9.1, LGPL,
   features `avcodec`/`avformat`/`swscale`). `RTCamNative.vcxproj` imports vcpkg's MSBuild
@@ -332,7 +335,7 @@ The frame reaches the consumer's sample through `MediaStream::CopyFrameChannelFr
 - Tearing check: the pixels are copied outside the seqlock, so after the copy
   `FrameChannelReader::IsSlotStillValid(frameSeq)` checks the producer hasn't advanced
   `>= slotCount-1` frames (i.e. started rewriting that slot). If it has, acquire+copy is retried
-  once; a still-torn copy is kept (better than a lost frame) and only counted via `WINTRACE`.
+  once; an unavailable or still-invalid retry falls back to the offline frame.
 - `CopyNv12ToSample` does a single `MFCopyImage` per plane (Y + interleaved UV) from the
   system-memory slot into the destination sample buffer, honoring the dest's real pitch (2D or
   flat). The copy is always CPU — the source is system memory, not a GPU texture. (The Frame

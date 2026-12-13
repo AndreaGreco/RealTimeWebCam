@@ -316,25 +316,19 @@ HRESULT MediaStream::CopyFrameChannelFrame(IMFSample* targetSample)
 	RETURN_IF_FAILED(targetSample->GetBufferByIndex(0, &dstBuffer));
 	RETURN_IF_FAILED(CopyNv12ToSample(dstBuffer.get(), slot, (LONG)st, w, h, _overlayCounter));
 
-	// The pixels were copied outside the seqlock: if the producer lapped the ring during
-	// the copy, the slot may have been partly rewritten. Retry once; if that is torn too
-	// (or no longer acquirable), keep what we have — an imperfect frame beats a lost one.
+	// A reset or ring wrap can invalidate the copy. Retry once, then use
+	// the offline frame instead of delivering pixels from an old session.
 	if (!reader.IsSlotStillValid(fseq))
 	{
-		bool torn = true;
-		const uint64_t firstSeq = fseq;
-		if (acquire() == S_OK)
-		{
-			RETURN_IF_FAILED(CopyNv12ToSample(dstBuffer.get(), slot, (LONG)st, w, h, _overlayCounter));
-			torn = !reader.IsSlotStillValid(fseq);
-		}
-		else
-			fseq = firstSeq; // the buffer still holds the first copy
-		if (torn)
+		if (acquire() != S_OK)
+			return S_FALSE;
+		RETURN_IF_FAILED(CopyNv12ToSample(dstBuffer.get(), slot, (LONG)st, w, h, _overlayCounter));
+		if (!reader.IsSlotStillValid(fseq))
 		{
 			_tornFrameCount++;
-			WINTRACE(L"MediaStream::CopyFrameChannelFrame - torn copy kept (frameSeq=%llu, total=%llu)",
+			WINTRACE(L"MediaStream::CopyFrameChannelFrame - invalid copy discarded (frameSeq=%llu, total=%llu)",
 				(unsigned long long)fseq, (unsigned long long)_tornFrameCount);
+			return S_FALSE;
 		}
 	}
 

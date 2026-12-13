@@ -70,5 +70,6 @@ private:
 	HANDLE _frameReadyEvent = nullptr;
 	ULONGLONG _lastEventOpenTick = 0; // throttles open retries to 1/s
 	bool _geometryMismatch = false; // last WriteFrame skipped on geometry; only log transitions
+	long _pendingSeq = 0;           // even publishSeq observed before filling the slot
 	long _pendingSlot = -1;         // slot handed out by BeginWrite, not yet committed (-1 = none)
 };

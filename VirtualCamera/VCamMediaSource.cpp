@@ -62,7 +62,7 @@ HRESULT VCamMediaSource::SetupCameraSettings(IMFAttributes* attributes)
 	if (FAILED(hr) || urlLen == 0)
 	{
 		WINTRACE(L"VCamMediaSource::SetupCameraSettings - MF_VCAM_RTSP_URL not found (hr=0x%08X), black frames", hr);
-		return hr;
+		return S_FALSE; // Allow activation without a configured source.
 	}
 
 	wcsncpy_s(_camera_config.rtspUrl, urlStr.get(), _TRUNCATE);
@@ -77,8 +77,8 @@ HRESULT VCamMediaSource::SetupCameraSettings(IMFAttributes* attributes)
 	if (SUCCEEDED(attributes->GetAllocatedString(MF_VCAM_OFFLINE_IMAGE, &imageStr, &imageLen)) && imageLen > 0)
 		wcsncpy_s(_camera_config.offlineImagePath, imageStr.get(), _TRUNCATE);
 
-	if (_camera_config.width == 0) _camera_config.width = 1920;
-	if (_camera_config.height == 0) _camera_config.height = 1080;
+	RETURN_HR_IF(MF_E_INVALIDMEDIATYPE,
+		!VCamFrameChannel_ValidGeometry(_camera_config.width, _camera_config.height));
 	if (_camera_config.fpsNum == 0) _camera_config.fpsNum = 30;
 	if (_camera_config.fpsDen == 0) _camera_config.fpsDen = 1;
 
@@ -101,16 +101,16 @@ HRESULT VCamMediaSource::SetupCameraSettings(IMFAttributes* attributes)
 	}
 
 	_camera_config.format = MFVideoFormat_NV12;
-	_camera_config.valid = true;
 
 	// The app (RTCamNative) decodes with FFmpeg and pushes frames through the frame
 	// shared memory. Create the mapping now (during activation, before any consumer
 	// opens the camera) so the app's writer can open it — creating a Global\ object
 	// needs the service's privilege, so it must happen here, not app-side. The Frame
 	// Server never opens the RTSP source itself; it only reads this channel.
-	FrameChannelReader::Instance().EnsureMapped(
+	RETURN_HR_IF(E_FAIL, !FrameChannelReader::Instance().EnsureMapped(
 		_camera_config.width, _camera_config.height,
-		_camera_config.fpsNum, _camera_config.fpsDen);
+		_camera_config.fpsNum, _camera_config.fpsDen));
+	_camera_config.valid = true;
 
 	WINTRACE(L"VCamMediaSource::SetupCameraSettings - config received: url=%s %ux%u @%u/%u gen=%llu",
 		_camera_config.rtspUrl,

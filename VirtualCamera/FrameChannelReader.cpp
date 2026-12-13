@@ -73,32 +73,44 @@ void FrameChannelReader::EnsureFrameReadyEvent()
 
 bool FrameChannelReader::EnsureMapped(uint32_t width, uint32_t height, uint32_t fpsNum, uint32_t fpsDen)
 {
-	if (width == 0 || height == 0 ||
-		width > VCAM_FRAMES_MAX_WIDTH || height > VCAM_FRAMES_MAX_HEIGHT)
+	static winrt::slim_mutex activationLock;
+	winrt::slim_lock_guard lock(activationLock);
+	if (!VCamFrameChannel_ValidGeometry(width, height))
 	{
 		WINTRACE(L"FrameChannelReader::EnsureMapped - geometry %ux%u out of range", width, height);
 		return false;
 	}
 
-	auto stampHeader = [&]() {
-		// Publish the header under the seqlock so a mid-init writer/reader sees a
-		// consistent geometry. The producer heartbeat/latestSlot are reset so a stale
-		// section from a previous session doesn't look live until the app writes again.
-		InterlockedIncrement(&_header->publishSeq); // -> odd
-		_header->structVersion = VCAM_FRAMES_STRUCT_VERSION;
-		_header->width = width;
-		_header->height = height;
-		_header->stride = width; // tightly packed NV12
-		_header->fpsNum = fpsNum;
-		_header->fpsDen = fpsDen;
-		_header->format = MFVideoFormat_NV12;
-		_header->slotCount = VCAM_FRAMES_SLOT_COUNT;
-		_header->bytesPerSlot = VCamFrameChannel_SlotBytes(width, height); // page-rounded
-		_header->latestSlot = -1;
-		_header->frameSeq = 0;
-		_header->producerHeartbeatTickMs = 0;
-		_header->framesWritten = 0;
-		InterlockedIncrement(&_header->publishSeq); // -> even
+	auto stampHeader = [&](VCamFrameChannelHeader* header) {
+		// Serialize only the metadata update with CommitWrite. Bound the wait
+		// in case a producer exited while holding an odd sequence.
+		const auto start = GetTickCount64();
+		while (!VCamFrameChannel_TryClaim(header, header->publishSeq))
+		{
+			if (GetTickCount64() - start >= 100)
+			{
+				WINTRACE(L"FrameChannelReader::EnsureMapped - header busy");
+				return false;
+			}
+			SwitchToThread();
+		}
+		header->structVersion = VCAM_FRAMES_STRUCT_VERSION;
+		header->width = width;
+		header->height = height;
+		header->stride = width; // tightly packed NV12
+		header->fpsNum = fpsNum;
+		header->fpsDen = fpsDen;
+		header->format = MFVideoFormat_NV12;
+		header->slotCount = VCAM_FRAMES_SLOT_COUNT;
+		header->bytesPerSlot = uint32_t(VCamFrameChannel_SlotBytes(width, height)); // page-rounded
+		header->latestSlot = -1;
+		// Skip a full ring so even an in-flight reader detects a reset after
+		// the first new frame. Only the session statistics restart at zero.
+		header->frameSeq += VCAM_FRAMES_SLOT_COUNT;
+		header->producerHeartbeatTickMs = 0;
+		header->framesWritten = 0;
+		InterlockedIncrement(&header->publishSeq); // -> even
+		return true;
 	};
 
 	if (_header)
@@ -106,7 +118,8 @@ bool FrameChannelReader::EnsureMapped(uint32_t width, uint32_t height, uint32_t 
 		// Already mapped (fixed max size). Always re-stamp, even with the same geometry:
 		// otherwise the previous session's latestSlot/heartbeat stay live and its last
 		// frame can be served as "fresh" for up to 2s.
-		stampHeader();
+		if (!stampHeader(_header))
+			return false;
 		EnsureFrameReadyEvent(); // no-op if already created; retries a past failure
 		return true;
 	}
@@ -136,12 +149,16 @@ bool FrameChannelReader::EnsureMapped(uint32_t width, uint32_t height, uint32_t 
 		return false;
 	}
 
-	// If a previous session's section still exists we reuse it, but zero + re-stamp
-	// so no stale frame/heartbeat leaks into this session.
-	ZeroMemory(view, sizeof(VCamFrameChannelHeader));
+	// A new pagefile mapping is zero-filled. On reuse preserve publishSeq.
+	auto* header = static_cast<VCamFrameChannelHeader*>(view);
+	if (!stampHeader(header))
+	{
+		UnmapViewOfFile(view);
+		CloseHandle(mapping);
+		return false;
+	}
 	_mapping = mapping;
-	_header = static_cast<VCamFrameChannelHeader*>(view);
-	stampHeader();
+	_header = header;
 	WINTRACE(L"FrameChannelReader::EnsureMapped - mapping ready %ux%u (reused existing=%d)",
 		width, height, createErr == ERROR_ALREADY_EXISTS);
 	EnsureFrameReadyEvent();
@@ -154,57 +171,25 @@ bool FrameChannelReader::AcquireLatest(const uint8_t** ppSlot, uint32_t* width, 
 	if (!_header || !ppSlot)
 		return false;
 
-	// Bounded seqlock read of the metadata (which slot + identity). The pixels
-	// themselves are not under the lock — triple buffering keeps the returned slot
-	// stable long enough for the caller's copy.
-	for (int attempt = 0; attempt < 8; ++attempt)
-	{
-		long seq0 = _header->publishSeq;
-		if (seq0 & 1)
-			continue; // writer mid-update
-		// Keep the plain (non-volatile) field reads between the two publishSeq reads.
-		std::atomic_thread_fence(std::memory_order_acquire);
-		uint32_t ver = _header->structVersion;
-		long latest = _header->latestSlot;
-		uint64_t fseq = _header->frameSeq;
-		uint64_t fwritten = _header->framesWritten;
-		uint64_t hb = _header->producerHeartbeatTickMs;
-		uint32_t w = _header->width, h = _header->height, st = _header->stride;
-		uint32_t slots = _header->slotCount;
-		std::atomic_thread_fence(std::memory_order_acquire);
-		long seq1 = _header->publishSeq;
-		if (seq0 != seq1)
-			continue; // changed mid-read, retry
+	VCamFrameChannelHeader snapshot{};
+	if (!VCamFrameChannel_Snapshot(_header, snapshot) || snapshot.latestSlot < 0)
+		return false;
 
-		if (ver != VCAM_FRAMES_STRUCT_VERSION)
-			return false; // unknown layout: don't trust anything else in it
-		if (latest < 0 || (uint32_t)latest >= slots)
-			return false; // no frame published yet
-
-		if (ppSlot) *ppSlot = VCamFrameChannel_SlotPtr(_header, (uint32_t)latest);
-		if (width) *width = w;
-		if (height) *height = h;
-		if (stride) *stride = st;
-		if (frameSeq) *frameSeq = fseq;
-		if (framesWritten) *framesWritten = fwritten;
-		if (heartbeatTickMs) *heartbeatTickMs = hb;
-		return true;
-	}
-	return false;
+	*ppSlot = VCamFrameChannel_SlotPtr(_header, uint32_t(snapshot.latestSlot), snapshot.bytesPerSlot);
+	if (width) *width = snapshot.width;
+	if (height) *height = snapshot.height;
+	if (stride) *stride = snapshot.stride;
+	if (frameSeq) *frameSeq = snapshot.frameSeq;
+	if (framesWritten) *framesWritten = snapshot.framesWritten;
+	if (heartbeatTickMs) *heartbeatTickMs = snapshot.producerHeartbeatTickMs;
+	return true;
 }
 
 bool FrameChannelReader::IsSlotStillValid(uint64_t acquiredFrameSeq) const
 {
-	if (!_header)
-		return false;
-
-	// Order the re-read after the caller's pixel copy.
 	std::atomic_thread_fence(std::memory_order_acquire);
-	const uint64_t current = _header->frameSeq;
-	const uint32_t slots = _header->slotCount;
-	// The writer fills latest+1, latest+2, then latest again: once it has published
-	// slotCount-1 newer frames, the next write targets the slot we copied from. A
-	// re-stamp (frameSeq reset below acquired) also invalidates it; the unsigned
-	// difference wraps to a huge value in that case.
-	return current - acquiredFrameSeq < (uint64_t)(slots > 1 ? slots - 1 : 1);
+	VCamFrameChannelHeader snapshot{};
+	return _header && VCamFrameChannel_Snapshot(_header, snapshot)
+		&& snapshot.latestSlot >= 0
+		&& snapshot.frameSeq - acquiredFrameSeq < VCAM_FRAMES_SLOT_COUNT - 1;
 }
