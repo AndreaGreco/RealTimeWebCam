@@ -330,6 +330,11 @@ namespace RTVirtualCamera
         private IntPtr vcamHandle;
         private bool persistent = false;
         private bool disposed = false;
+        // A finalizer or late Dispose must never stop another wrapper's producer.
+        // Keep only an identity token here so the owner can still be finalized.
+        private static readonly object producerLock = new object();
+        private static object producerOwner;
+        private readonly object producerToken = new object();
 
         // Previous Frame-Server snapshot + timestamp, for deriving live fps from
         // counter deltas — same approach as VideoPlayerWrapper.TryGetRates.
@@ -435,14 +440,26 @@ namespace RTVirtualCamera
         public bool StartFfmpegProducer(string url, uint width, uint height, uint fpsNum, uint fpsDen)
         {
             if (disposed) throw new ObjectDisposedException(nameof(VirtualCameraWrapper));
-            return VCam_StartFfmpegProducer(url, width, height, fpsNum, fpsDen) == 0;
+            lock (producerLock)
+            {
+                if (producerOwner != null && producerOwner != producerToken)
+                    return false;
+                bool started = VCam_StartFfmpegProducer(url, width, height, fpsNum, fpsDen) == 0;
+                producerOwner = started ? producerToken : null;
+                return started;
+            }
         }
 
         /// <summary>Stops the user-space FFmpeg producer (no-op if it was never started).</summary>
         public void StopFfmpegProducer()
         {
             if (disposed) return;
-            VCam_StopFfmpegProducer();
+            lock (producerLock)
+            {
+                if (producerOwner != producerToken) return;
+                VCam_StopFfmpegProducer();
+                producerOwner = null;
+            }
         }
 
         /// <summary>
@@ -453,7 +470,11 @@ namespace RTVirtualCamera
         public void SetLiveViewWindow(IntPtr hwnd)
         {
             if (disposed) return;
-            VCam_SetLiveViewWindow(hwnd);
+            lock (producerLock)
+            {
+                if (producerOwner == producerToken)
+                    VCam_SetLiveViewWindow(hwnd);
+            }
         }
 
         /// <summary>True if the FFmpeg producer's last frame was hardware-decoded (d3d11va).</summary>
@@ -536,7 +557,7 @@ namespace RTVirtualCamera
             {
                 // Stop the user-space producer first (if the FFmpeg engine was running)
                 // so its decode thread and RTSP connection are torn down cleanly.
-                try { VCam_StopFfmpegProducer(); } catch { /* native may already be unloaded */ }
+                try { StopFfmpegProducer(); } catch { /* native may already be unloaded */ }
 
                 if (vcamHandle != IntPtr.Zero)
                 {

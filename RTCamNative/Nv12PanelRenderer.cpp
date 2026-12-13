@@ -74,10 +74,11 @@ bool Nv12PanelRenderer::WantsFrame()
 	const uint64_t intervalUs = _minIntervalUs.load();
 	LARGE_INTEGER now{};
 	QueryPerformanceCounter(&now);
-	if (intervalUs != 0 && _qpcFreq > 0)
+	const int64_t freq = _qpcFreq.load();
+	if (intervalUs != 0 && freq > 0)
 	{
 		const int64_t last = _lastAcceptQpc.load();
-		const uint64_t elapsedUs = (uint64_t)((now.QuadPart - last) * 1000000 / _qpcFreq);
+		const uint64_t elapsedUs = (uint64_t)((now.QuadPart - last) * 1000000 / freq);
 		// A quarter-interval of slack, so source frames arriving with jitter right at
 		// the boundary are not skipped (which would halve the shown rate).
 		if (last != 0 && elapsedUs + intervalUs / 4 < intervalUs)

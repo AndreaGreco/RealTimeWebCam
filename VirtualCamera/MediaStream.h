@@ -95,6 +95,11 @@ private:
 	HRESULT BuildFrameTypeNV12(wil::com_ptr_nothrow<IMFMediaType>& nv12Type);
 	HRESULT BuildDescriptor();
 
+	// Transitions take this first. Delivery callbacks take only _lock, so
+	// Stop/Shutdown can drain them while excluding another transition.
+	winrt::slim_mutex _transitionLock;
+	HRESULT StartTransition(IMFMediaType* type);
+	HRESULT StopTransition();
 	winrt::slim_mutex  _lock;
 	MF_STREAM_STATE _state;
 	GUID _format;

@@ -300,6 +300,8 @@ bool FfmpegRtspSource::StartThread(const std::wstring& rtspUrl, uint32_t targetW
 
 void FfmpegRtspSource::Stop()
 {
+	if (!_running.load())
+		return; // only balance avformat_network_init once per successful start
 	_stop.store(true); // makes InterruptCb abort any blocking libav call
 	if (_thread.joinable())
 		_thread.join();

@@ -43,6 +43,7 @@ namespace RTVirtualCamera
         //   - it pauses StatsTimer_Tick so the timer never reads a videoPlayer / virtualCamera
         //     object that a worker thread is concurrently tearing down or setting up.
         private bool isBusy;
+        private Task pendingCleanup = Task.CompletedTask;
 
         // startVCamButton's enabled state captured at BeginBusy() and restored by EndBusy(),
         // so a transient disable-while-busy does not lose the button's real availability.
@@ -199,10 +200,32 @@ namespace RTVirtualCamera
         {
             if (IsDisposed)
                 return;
-            isBusy = false;
             UseWaitCursor = false;
+            if (!pendingCleanup.IsCompleted)
+            {
+                // A timeout closes the dialog, but the worker still owns the
+                // camera and preview. Keep only the conflicting actions disabled.
+                _ = FinishCleanupAsync(pendingCleanup);
+                return;
+            }
+            if (isPreviewRunning && !videoPlayer.IsCurrentlyPlaying)
+            {
+                // A late camera start may have stopped the preview before rollback.
+                isPreviewRunning = false;
+                SetPreviewStatus(AppStrings.Get("Preview_Inactive"));
+            }
+            pendingCleanup = Task.CompletedTask;
+            isBusy = false;
             startVCamButton.Enabled = savedStartVCamEnabled;
             RefreshActionButtons();
+        }
+
+        private async Task FinishCleanupAsync(Task cleanup)
+        {
+            try { await cleanup; }
+            catch (Exception ex) { System.Diagnostics.Debug.WriteLine("Late cleanup failed: " + ex.Message); }
+            if (!IsDisposed && pendingCleanup == cleanup)
+                EndBusy();
         }
 
         // Reconciles the preview button with the resting state after a transition. The button
@@ -688,7 +711,8 @@ namespace RTVirtualCamera
                     AppStrings.Get("Wait_Timeout_Title"),
                     string.Format(AppStrings.Get("Wait_Timeout_Message"), StartTimeoutSec),
                     AppStrings.Get("Wait_Timeout_Start_Details"));
-                _ = startTask.ContinueWith(delegate (Task<VCamStartResult> t)
+                // A late successful start also stops the existing preview.
+                pendingCleanup = startTask.ContinueWith(delegate (Task<VCamStartResult> t)
                 {
                     if (t.Status == TaskStatus.RanToCompletion && t.Result != null && t.Result.Camera != null)
                     {
@@ -780,6 +804,8 @@ namespace RTVirtualCamera
             bool stopTimedOut = RunWaitDialog(AppStrings.Get("Wait_Stopping"), StopTimeoutSec, stopTask);
             if (!stopTimedOut)
                 await stopTask;
+            else
+                pendingCleanup = stopTask;
 
             if (removePersistent && !stopTimedOut)
                 ClearPersistentCameraRecord();
@@ -910,7 +936,11 @@ namespace RTVirtualCamera
 
             if (videoPlayer != null)
             {
-                videoPlayer.Dispose();
+                var player = videoPlayer;
+                if (pendingCleanup.IsCompleted)
+                    player.Dispose();
+                else
+                    _ = pendingCleanup.ContinueWith(_ => player.Dispose(), TaskScheduler.Default);
             }
 
             base.OnFormClosed(e);
@@ -957,7 +987,7 @@ namespace RTVirtualCamera
                     AppStrings.Get("Wait_Timeout_Title"),
                     string.Format(AppStrings.Get("Wait_Timeout_Message"), OpenTimeoutSec),
                     AppStrings.Get("Wait_Timeout_Open_Details"));
-                _ = openTask.ContinueWith(delegate (Task<PreviewStartResult> t)
+                pendingCleanup = openTask.ContinueWith(delegate (Task<PreviewStartResult> t)
                 {
                     if (t.Status == TaskStatus.RanToCompletion && t.Result != null && t.Result.Stage == PreviewStartStage.Ok)
                     {
@@ -1008,6 +1038,8 @@ namespace RTVirtualCamera
             bool timedOut = RunWaitDialog(AppStrings.Get("Wait_Stopping"), StopTimeoutSec, stopTask);
             if (!timedOut)
                 await stopTask;
+            else
+                pendingCleanup = stopTask;
 
             isPreviewRunning = false;
             SetPreviewStatus(AppStrings.Get("Preview_Inactive"));

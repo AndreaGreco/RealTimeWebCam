@@ -4,7 +4,7 @@
 // because it pulls in the libav headers via FfmpegRtspSource.
 #include <windows.h>
 #include <cstdint>
-#include <memory>
+#include <mutex>
 #include "FfmpegRtspSource.h"
 #include "FrameChannelWriter.h"
 #include "Nv12PanelRenderer.h"
@@ -15,7 +15,9 @@ extern "C" {
 
 namespace
 {
-	std::unique_ptr<FfmpegRtspSource> g_producer;
+	// Only lifecycle calls take this lock. The decoder must be able to finish
+	// a pending write while Stop waits for it, and stats read atomics directly.
+	std::mutex g_lifecycle;
 	// The writer that pushes decoded NV12 into the frame shared memory the Frame
 	// Server reads. Owned here (not by FfmpegRtspSource) so the same decode core can
 	// serve the preview with a different sink. The mapping is CREATED by the Frame
@@ -31,6 +33,8 @@ namespace
 	// convert+blit on the renderer's own thread.
 	constexpr uint32_t kLiveViewMaxFps = 15;
 	Nv12PanelRenderer g_liveView;
+	// Destroy the producer before its writer and renderer.
+	FfmpegRtspSource g_producer;
 
 	// Planes of the slot currently being written (decode thread only, between
 	// acquire and release).
@@ -48,10 +52,11 @@ extern "C" {
 		const wchar_t* url, uint32_t width, uint32_t height, uint32_t fpsNum, uint32_t fpsDen)
 	{
 		if (!url) return -1;
-		if (g_producer)
-			g_producer->Stop();
-		else
-			g_producer = std::make_unique<FfmpegRtspSource>();
+		std::lock_guard<std::mutex> lock(g_lifecycle);
+		g_producer.Stop();
+		g_liveView.Stop();
+		g_liveView.SetWindow(nullptr);
+		g_writer.Close();
 
 		// Target: decode/scale each frame straight into the next shared-memory ring slot
 		// (no intermediate NV12 buffer + memcpy), then publish it — or drop the slot if
@@ -82,13 +87,13 @@ extern "C" {
 				g_writer.AbortWrite();
 		};
 
-		return g_producer->Start(std::wstring(url), width, height, fpsNum, fpsDen, std::move(target)) ? 0 : -1;
+		return g_producer.Start(std::wstring(url), width, height, fpsNum, fpsDen, std::move(target)) ? 0 : -1;
 	}
 
 	__declspec(dllexport) int VCam_StopFfmpegProducer()
 	{
-		if (g_producer)
-			g_producer->Stop();
+		std::lock_guard<std::mutex> lock(g_lifecycle);
+		g_producer.Stop();
 		g_writer.Close();
 		g_liveView.Stop();
 		g_liveView.SetWindow(nullptr);
@@ -101,7 +106,8 @@ extern "C" {
 	// panel until the app repaints it.
 	__declspec(dllexport) void VCam_SetLiveViewWindow(HWND hwnd)
 	{
-		if (hwnd)
+		std::lock_guard<std::mutex> lock(g_lifecycle);
+		if (hwnd && g_producer.IsRunning())
 		{
 			g_liveView.SetWindow(hwnd);
 			g_liveView.SetMaxFps(kLiveViewMaxFps);
@@ -119,8 +125,8 @@ extern "C" {
 	__declspec(dllexport) int VCam_GetFfmpegProducerFrames(uint64_t* framesOut)
 	{
 		if (!framesOut) return -1;
-		if (!g_producer) { *framesOut = 0; return -1; }
-		*framesOut = g_producer->FramesDecoded();
+		if (!g_producer.IsRunning()) { *framesOut = 0; return -1; }
+		*framesOut = g_producer.FramesDecoded();
 		return 0;
 	}
 
@@ -128,7 +134,7 @@ extern "C" {
 	// or no producer.
 	__declspec(dllexport) int VCam_IsFfmpegProducerHardware()
 	{
-		return (g_producer && g_producer->IsHardware()) ? 1 : 0;
+		return (g_producer.IsRunning() && g_producer.IsHardware()) ? 1 : 0;
 	}
 
 	// Process-wide FFmpeg engine options, set from the app's settings dialog. They
@@ -185,13 +191,13 @@ extern "C" {
 	// 0 = not connected, 1 = UDP, 2 = TCP. Definitive even in Auto mode.
 	__declspec(dllexport) int VCam_GetActiveTransport()
 	{
-		return g_producer ? g_producer->ActiveTransport() : 0;
+		return g_producer.IsRunning() ? g_producer.ActiveTransport() : 0;
 	}
 
 	// Measured received video bitrate in bits/s (0 if no producer / not yet measured).
 	__declspec(dllexport) long long VCam_GetFfmpegProducerBitrate()
 	{
-		return g_producer ? (long long)g_producer->BitrateBps() : 0;
+		return g_producer.IsRunning() ? (long long)g_producer.BitrateBps() : 0;
 	}
 
 	// Live connection state of the producer (FfmpegRtspSource::ConnectionState as
@@ -203,10 +209,10 @@ extern "C" {
 	__declspec(dllexport) int VCam_GetProducerConnectionState(
 		uint32_t* attemptOut, uint32_t* disconnectsOut, int* lastErrorOut)
 	{
-		if (attemptOut)     *attemptOut     = g_producer ? g_producer->ConnectAttempt() : 0;
-		if (disconnectsOut) *disconnectsOut = g_producer ? g_producer->Disconnects()    : 0;
-		if (lastErrorOut)   *lastErrorOut   = g_producer ? g_producer->LastError()      : 0;
-		return g_producer ? (int)g_producer->State() : (int)ConnectionState::Idle;
+		if (attemptOut)     *attemptOut     = g_producer.IsRunning() ? g_producer.ConnectAttempt() : 0;
+		if (disconnectsOut) *disconnectsOut = g_producer.IsRunning() ? g_producer.Disconnects()    : 0;
+		if (lastErrorOut)   *lastErrorOut   = g_producer.IsRunning() ? g_producer.LastError()      : 0;
+		return g_producer.IsRunning() ? (int)g_producer.State() : (int)ConnectionState::Idle;
 	}
 
 	// Version string of the FFmpeg libraries actually loaded (e.g. "9.1"), for the

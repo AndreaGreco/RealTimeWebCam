@@ -67,7 +67,7 @@ private:
 	std::atomic<bool> _running{ false };
 	std::atomic<uint64_t> _minIntervalUs{ 0 };
 	std::atomic<int64_t> _lastAcceptQpc{ 0 }; // producing thread only (atomic for Start's reset)
-	int64_t _qpcFreq = 0;
+	std::atomic<int64_t> _qpcFreq{ 0 };
 
 	// --- Producer -> render handoff -----------------------------------------
 	// Submit packs the latest NV12 frame (tightly, stride == width) into _stagingNv12

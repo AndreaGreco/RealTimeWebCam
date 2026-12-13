@@ -124,6 +124,7 @@ namespace RTVirtualCamera
         private static extern int StopVideo(IntPtr player);
 
         [DllImport("RTCamNative.dll")]
+        [return: MarshalAs(UnmanagedType.I1)]
         private static extern bool IsPlaying(IntPtr player);
 
         [DllImport("RTCamNative.dll")]

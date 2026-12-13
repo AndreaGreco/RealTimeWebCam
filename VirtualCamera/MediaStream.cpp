@@ -348,71 +348,86 @@ HRESULT MediaStream::CopyFrameChannelFrame(IMFSample* targetSample)
 
 HRESULT MediaStream::Start(IMFMediaType* type)
 {
+	winrt::slim_lock_guard transition(_transitionLock);
+	return StartTransition(type);
+}
+
+HRESULT MediaStream::StartTransition(IMFMediaType* type)
+{
+	winrt::slim_lock_guard lock(_lock);
 	RETURN_HR_IF(MF_E_SHUTDOWN, !_queue || !_allocator);
 	RETURN_HR_IF_NULL(E_POINTER, type);
-	_currentType = type;
+	if (_state == MF_STREAM_STATE_RUNNING)
+		return S_OK;
 
-	WINTRACE(L"MediaStream::Start - using descriptor config: %s %ux%u @%u/%u",
-		MFVideoFormatToString(_format).c_str(), _videoWidth, _videoHeight, _hintFpsNum, _hintFpsDen);
-
-	if (!_frameGenerator.HasD3DManager())
+	const bool resume = _state == MF_STREAM_STATE_PAUSED;
+	if (!resume)
 	{
-		RETURN_IF_FAILED(_frameGenerator.EnsureRenderTarget(_videoWidth, _videoHeight));
-	}
+		if (!_frameGenerator.HasD3DManager())
+			RETURN_IF_FAILED(_frameGenerator.EnsureRenderTarget(_videoWidth, _videoHeight));
 
-	constexpr DWORD kAllocatorSampleCount = 8;
-	RETURN_IF_FAILED(_allocator->InitializeSampleAllocator(kAllocatorSampleCount, type));
-	RETURN_IF_FAILED(_queue->QueueEventParamVar(MEStreamStarted, GUID_NULL, S_OK, nullptr));
-
-	// Async delivery pacing: the producer's frame-ready event makes one frame due per
-	// published frame; a periodic threadpool timer does so only as a fallback (see
-	// OnDeliveryTick). DispatchSamples pairs a due frame with a pending RequestSample.
-	// Start clean and allow the first sample immediately so the stream doesn't stutter
-	// on startup.
-	const DWORD periodMs = max(1u, (1000u * _hintFpsDen) / max(1u, _hintFpsNum));
-	{
-		winrt::slim_lock_guard lock(_lock);
-		_requests.clear();
-		_frameDue = true;
-		_deliveryPeriodMs = periodMs;
-		_lastFrameEventTick = 0;
 		if (!_deliveryTimer)
 			_deliveryTimer = CreateThreadpoolTimer(&MediaStream::DeliveryTimerThunk, this, nullptr);
+		RETURN_HR_IF_NULL(E_OUTOFMEMORY, _deliveryTimer);
 		_frameReadyEvent = FrameChannelReader::Instance().FrameReadyEvent();
 		if (_frameReadyEvent && !_frameWait)
 			_frameWait = CreateThreadpoolWait(&MediaStream::FrameReadyWaitThunk, this, nullptr);
-		_frameWaitEnabled = _frameReadyEvent && _frameWait;
-	}
-	if (_deliveryTimer)
-	{
-		LARGE_INTEGER rel; rel.QuadPart = -(LONGLONG)periodMs * 10000LL; // relative, 100ns units
-		FILETIME due{ rel.LowPart, (DWORD)rel.HighPart };
-		SetThreadpoolTimer(_deliveryTimer, &due, periodMs, 0);
+
+		constexpr DWORD kAllocatorSampleCount = 8;
+		RETURN_IF_FAILED(_allocator->InitializeSampleAllocator(kAllocatorSampleCount, type));
+		_currentType = type;
 	}
 
+	// Requests and callbacks cannot enter until the start event is queued and
+	// both delivery paths are armed. Keep pending tokens across a pause.
+	const DWORD periodMs = max(1u, (1000u * _hintFpsDen) / max(1u, _hintFpsNum));
+	_deliveryPeriodMs = periodMs;
+	_lastFrameEventTick = 0;
+	_frameDue = true;
+	_frameWaitEnabled = _frameReadyEvent && _frameWait;
 	_state = MF_STREAM_STATE_RUNNING;
+	HRESULT hr = _queue->QueueEventParamVar(MEStreamStarted, GUID_NULL, S_OK, nullptr);
+	if (FAILED(hr))
+	{
+		_frameWaitEnabled = false;
+		_frameDue = false;
+		_state = resume ? MF_STREAM_STATE_PAUSED : MF_STREAM_STATE_STOPPED;
+		if (!resume)
+			LOG_IF_FAILED(_allocator->UninitializeSampleAllocator());
+		return hr;
+	}
 
-	// Arm the frame-ready wait only once RUNNING, so its first callback can't see a
-	// not-yet-running stream and skip the re-arm.
+	LARGE_INTEGER rel; rel.QuadPart = -(LONGLONG)periodMs * 10000LL;
+	FILETIME due{ rel.LowPart, (DWORD)rel.HighPart };
+	SetThreadpoolTimer(_deliveryTimer, &due, periodMs, 0);
 	if (_frameWaitEnabled)
 		SetThreadpoolWait(_frameWait, _frameReadyEvent, nullptr);
 	WINTRACE(L"MediaStream::Start - delivery: %s (fallback timer %u ms)",
 		_frameWaitEnabled ? L"frame-ready event" : L"timer only", periodMs);
+	DispatchSamples();
 	return S_OK;
 }
 
 HRESULT MediaStream::Stop()
 {
-	RETURN_HR_IF(MF_E_SHUTDOWN, !_queue || !_allocator);
+	winrt::slim_lock_guard transition(_transitionLock);
+	return StopTransition();
+}
 
-	// Disarm the frame-ready wait and the pacing timer and wait out any in-flight
-	// callback BEFORE taking _lock (the callbacks take _lock — waiting while holding it
-	// would deadlock). The wait callback re-arms itself, so first forbid that under
-	// _lock; any callback already past the check has re-armed before we disarm.
+HRESULT MediaStream::StopTransition()
+{
 	{
 		winrt::slim_lock_guard lock(_lock);
+		RETURN_HR_IF(MF_E_SHUTDOWN, !_queue || !_allocator);
+		if (_state == MF_STREAM_STATE_STOPPED)
+			return S_OK;
+		_state = MF_STREAM_STATE_STOPPED;
 		_frameWaitEnabled = false;
+		_frameDue = false;
+		_requests.clear();
 	}
+
+	// Never hold the delivery lock while waiting for callbacks.
 	if (_frameWait)
 	{
 		SetThreadpoolWait(_frameWait, nullptr, nullptr);
@@ -423,16 +438,9 @@ HRESULT MediaStream::Stop()
 		SetThreadpoolTimer(_deliveryTimer, nullptr, 0, 0);
 		WaitForThreadpoolTimerCallbacks(_deliveryTimer, TRUE);
 	}
-	{
-		winrt::slim_lock_guard lock(_lock);
-		_requests.clear();
-		_frameDue = false;
-	}
 
 	RETURN_IF_FAILED(_allocator->UninitializeSampleAllocator());
-	RETURN_IF_FAILED(_queue->QueueEventParamVar(MEStreamStopped, GUID_NULL, S_OK, nullptr));
-	_state = MF_STREAM_STATE_STOPPED;
-	return S_OK;
+	return _queue->QueueEventParamVar(MEStreamStopped, GUID_NULL, S_OK, nullptr);
 }
 
 MFSampleAllocatorUsage MediaStream::GetAllocatorUsage()
@@ -443,8 +451,14 @@ MFSampleAllocatorUsage MediaStream::GetAllocatorUsage()
 HRESULT MediaStream::SetAllocator(IUnknown* allocator)
 {
 	RETURN_HR_IF_NULL(E_POINTER, allocator);
-	_allocator.reset();
-	RETURN_HR(allocator->QueryInterface(&_allocator));
+	winrt::slim_lock_guard transition(_transitionLock);
+	winrt::slim_lock_guard lock(_lock);
+	RETURN_HR_IF(MF_E_SHUTDOWN, !_queue);
+	RETURN_HR_IF(MF_E_INVALID_STATE_TRANSITION, _state != MF_STREAM_STATE_STOPPED);
+	wil::com_ptr_nothrow<IMFVideoSampleAllocatorEx> next;
+	RETURN_IF_FAILED(allocator->QueryInterface(&next));
+	_allocator = std::move(next);
+	return S_OK;
 }
 
 HRESULT MediaStream::SetD3DManager(IUnknown* manager)
@@ -456,7 +470,9 @@ HRESULT MediaStream::SetD3DManager(IUnknown* manager)
 	// allocator (it may allocate the consumer's samples as GPU textures). We no
 	// longer keep it for a source-side GPU copy — frames now arrive as system-memory
 	// NV12 from the app producer, so the copy is always CPU.
+	winrt::slim_lock_guard transition(_transitionLock);
 	winrt::slim_lock_guard lock(_lock);
+	RETURN_HR_IF(MF_E_SHUTDOWN, !_queue);
 	RETURN_HR_IF_NULL(MF_E_NOT_INITIALIZED, _allocator.get());
 	RETURN_IF_FAILED(_allocator->SetDirectXManager(manager));
 	return _frameGenerator.SetD3DManager(manager, _videoWidth, _videoHeight);
@@ -494,11 +510,13 @@ HRESULT MediaStream::SetRuntimeContext(const StreamRuntimeContext& context)
 
 void MediaStream::Shutdown()
 {
+	winrt::slim_lock_guard transition(_transitionLock);
 	// Detach under the delivery lock. Pending callbacks see no queue and cannot re-arm.
 	wil::com_ptr_nothrow<IMFMediaEventQueue> queue;
 	{
 		winrt::slim_lock_guard lock(_lock);
 		_frameWaitEnabled = false;
+		_state = MF_STREAM_STATE_STOPPED;
 		queue = std::move(_queue);
 	}
 	if (queue)
@@ -612,11 +630,12 @@ STDMETHODIMP MediaStream::RequestSample(IUnknown* pToken)
 	winrt::slim_lock_guard lock(_lock);
 	RETURN_HR_IF(MF_E_SHUTDOWN, !_allocator || !_queue);
 
+	RETURN_HR_IF(MF_E_INVALIDREQUEST, _state == MF_STREAM_STATE_STOPPED);
+
 	// Construction from the raw pointer AddRefs (and stores null when pToken is null).
 	_requests.emplace_back(pToken);
 
-	// Deliver right away if the timer already made a frame due; otherwise the request
-	// waits in the queue until the next tick.
+	// Paused requests stay queued until resume. Stop cancels outstanding requests.
 	DispatchSamples();
 	return S_OK;
 }
@@ -627,7 +646,7 @@ STDMETHODIMP MediaStream::RequestSample(IUnknown* pToken)
 // from RequestSample and OnDeliveryTick, both already holding it).
 void MediaStream::DispatchSamples()
 {
-	while (_frameDue && !_requests.empty())
+	while (_state == MF_STREAM_STATE_RUNNING && _frameDue && !_requests.empty())
 	{
 		IUnknown* token = _requests.front().get();
 		HRESULT hr = ProduceAndQueue(token);
@@ -803,35 +822,43 @@ void MediaStream::PublishStats()
 // IMFMediaStream2
 STDMETHODIMP MediaStream::SetStreamState(MF_STREAM_STATE value)
 {
-	WINTRACE(L"MediaStream::SetStreamState current:%u value:%u", _state, value);
-	if (_state == value)
-		return S_OK;
+	winrt::slim_lock_guard transition(_transitionLock);
+	{
+		winrt::slim_lock_guard lock(_lock);
+		RETURN_HR_IF(MF_E_SHUTDOWN, !_queue);
+		if (_state == value)
+			return S_OK;
+		if (value == MF_STREAM_STATE_PAUSED)
+		{
+			RETURN_HR_IF(MF_E_INVALID_STATE_TRANSITION, _state != MF_STREAM_STATE_RUNNING);
+			_state = value;
+			_frameDue = false;
+			_frameWaitEnabled = false;
+			SetThreadpoolTimer(_deliveryTimer, nullptr, 0, 0);
+			if (_frameWait)
+				SetThreadpoolWait(_frameWait, nullptr, nullptr);
+		}
+	}
 	switch (value)
 	{
 	case MF_STREAM_STATE_PAUSED:
-		if (_state != MF_STREAM_STATE_RUNNING)
-			RETURN_HR(MF_E_INVALID_STATE_TRANSITION);
-
-		_state = value;
-		break;
-
+		if (_frameWait)
+			WaitForThreadpoolWaitCallbacks(_frameWait, TRUE);
+		WaitForThreadpoolTimerCallbacks(_deliveryTimer, TRUE);
+		return S_OK;
 	case MF_STREAM_STATE_RUNNING:
-		RETURN_IF_FAILED(Start(_currentType.get()));
-		break;
-
+		return StartTransition(_currentType.get());
 	case MF_STREAM_STATE_STOPPED:
-		RETURN_IF_FAILED(Stop());
-		break;
-
+		return StopTransition();
 	default:
-		RETURN_HR(MF_E_INVALID_STATE_TRANSITION);
-		break;
+		return MF_E_INVALID_STATE_TRANSITION;
 	}
-	return S_OK;
 }
 
 STDMETHODIMP MediaStream::GetStreamState(MF_STREAM_STATE* value)
 {
+	winrt::slim_lock_guard lock(_lock);
+	RETURN_HR_IF(MF_E_SHUTDOWN, !_queue);
 	WINTRACE(L"MediaStream::GetStreamState state:%u", _state);
 	RETURN_HR_IF_NULL(E_POINTER, value);
 	*value = _state;
