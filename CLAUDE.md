@@ -347,7 +347,13 @@ The frame reaches the consumer's sample through `MediaStream::CopyFrameChannelFr
   diagnostic overlay counter (`DrawOverlayCounter`) is drawn into the planes under that same
   lock — one lock/unlock per frame.
 
-## Live stats (Frame Server → app)
+## Live stats (producer and Frame Server)
+
+`ProducerStats` in FfmpegRtspSource.h and VirtualCameraWrapper.cs is an app-local
+P/Invoke struct. Both preview and producer report NaN for unavailable drift.
+Packet skips while waiting for a keyframe are counted separately from decoded
+frames. Frame Server statistics advance after successful MEMediaSample queueing.
+For ETW capture and percentile calculations see [step 5](docs/PIANO_LATENZA_2.md#misure-etw).
 
 ```
 MediaStream::RequestSample() (~30x/sec, Frame Server)
@@ -359,6 +365,8 @@ MediaStream::RequestSample() (~30x/sec, Frame Server)
   → StatsPublisher::Publish(snapshot)  → seqlock write into Global\RTVCam_Stats_<CLSID>
 
 MainForm.StatsTimer_Tick (~2x/sec, app UI thread)
+  → VirtualCameraWrapper.TryGetProducerRates() → VCam_GetProducerStats (app-local)
+       → decoded fps, drops (recovery omissions + failed publications), relative PTS drift
   → VirtualCameraWrapper.TryGetFrameServerRates()
        → RTCamNative!VCam_GetFrameServerStats() → StatsReader::TryGetStats()  (seqlock read)
        → derives fps from counter deltas across two polls

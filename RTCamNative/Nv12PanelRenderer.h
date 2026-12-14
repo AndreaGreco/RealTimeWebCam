@@ -48,7 +48,7 @@ public:
 	// not be drawn: false when not running, no/hidden window, minimized top-level
 	// window, or a frame was accepted less than 1/maxFps ago. A true result counts as
 	// accepting a frame (starts the next throttle interval), so call it once per frame.
-	bool WantsFrame();
+	bool WantsFrame(bool* throttled = nullptr);
 
 	// Packs the frame (NV12, any strides) into the staging buffer and wakes the
 	// render thread.

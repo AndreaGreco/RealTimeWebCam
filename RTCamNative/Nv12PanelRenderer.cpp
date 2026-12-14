@@ -66,8 +66,9 @@ bool Nv12PanelRenderer::IsWindowShown(HWND hwnd) const
 	return !(root && IsIconic(root));
 }
 
-bool Nv12PanelRenderer::WantsFrame()
+bool Nv12PanelRenderer::WantsFrame(bool* throttled)
 {
+	if (throttled) *throttled = false;
 	if (!_running.load() || !IsWindowShown(_hwnd.load()))
 		return false;
 
@@ -82,7 +83,10 @@ bool Nv12PanelRenderer::WantsFrame()
 		// A quarter-interval of slack, so source frames arriving with jitter right at
 		// the boundary are not skipped (which would halve the shown rate).
 		if (last != 0 && elapsedUs + intervalUs / 4 < intervalUs)
+		{
+			if (throttled) *throttled = true;
 			return false;
+		}
 	}
 	_lastAcceptQpc.store(now.QuadPart);
 	return true;

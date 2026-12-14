@@ -106,6 +106,14 @@ bool FrameChannelReader::EnsureMapped(uint32_t width, uint32_t height, uint32_t 
 		header->latestSlot = -1;
 		// Skip a full ring so even an in-flight reader detects a reset after
 		// the first new frame. Only the session statistics restart at zero.
+		// Seed a new section once so separate mapping lifetimes can share
+		// one trace. frameSeq - framesWritten stays constant until reset.
+		if (!header->frameSeq)
+		{
+			LARGE_INTEGER seed{};
+			QueryPerformanceCounter(&seed);
+			header->frameSeq = uint64_t(seed.QuadPart);
+		}
 		header->frameSeq += VCAM_FRAMES_SLOT_COUNT;
 		header->producerHeartbeatTickMs = 0;
 		header->framesWritten = 0;

@@ -83,6 +83,8 @@ namespace RTVirtualCamera
             statsTimer.Start();
         }
 
+        private static string FormatDrift(double ms) => double.IsFinite(ms) ? ms.ToString("+0;-0;0") : "—";
+
         private static void SetRow(ListView lv, string key, string value)
         {
             ListViewItem[] found = lv.Items.Find(key, false);
@@ -297,6 +299,19 @@ namespace RTVirtualCamera
 
                 if (isVCamRunning)
                 {
+                    if (virtualCamera != null && virtualCamera.TryGetProducerRates(out var producer, out var rx, out var drop))
+                    {
+                        SetRow(statsList, "rx", double.IsNaN(rx) ? "—" : rx.ToString("0.0"));
+                        SetRow(statsList, "drop", double.IsNaN(drop) ? "—" : drop.ToString("0.0"));
+                        SetRow(statsList, "drift", FormatDrift(producer.driftMs));
+                    }
+                    else
+                    {
+                        SetRow(statsList, "rx", "—");
+                        SetRow(statsList, "drop", "—");
+                        SetRow(statsList, "drift", "—");
+                    }
+
                     FrameServerRates fr;
                     if (virtualCamera != null && virtualCamera.TryGetFrameServerRates(out fr) && fr.Available)
                     {
@@ -306,12 +321,9 @@ namespace RTVirtualCamera
                         SetRow(statsList, "state", fr.Stale ? AppStrings.Get("Stats_State_WaitingStale") : AppStrings.Get("Stats_State_CameraActive"));
                         SetRow(statsList, "engine", ffmpegHw ? "FFmpeg HW" : "FFmpeg SW");
                         SetRow(statsList, "decode", ffmpegHw ? "GPU (d3d11va)" : "CPU (software)");
-                        SetRow(statsList, "rx", fr.RxFps.ToString("0.0"));
                         SetRow(statsList, "render", fr.RenderedFps.ToString("0.0"));
                         SetRow(statsList, "dup", fr.DeclinedFps.ToString("0.0"));
-                        SetRow(statsList, "drop", fr.DroppedFps.ToString("0.0"));
                         SetRow(statsList, "proc", fr.LastCopyMs.ToString("0.0"));
-                        SetRow(statsList, "drift", fr.DriftMs.ToString("+0;-0;0"));
                     }
                     else
                     {
@@ -331,7 +343,7 @@ namespace RTVirtualCamera
                         SetRow(statsList, "dup", "—");
                         SetRow(statsList, "drop", r.DroppedFps.ToString("0.0"));
                         SetRow(statsList, "proc", r.LastRenderMs.ToString("0.0"));
-                        SetRow(statsList, "drift", r.DriftMs.ToString("+0;-0;0"));
+                        SetRow(statsList, "drift", FormatDrift(r.DriftMs));
                     }
                     else
                     {

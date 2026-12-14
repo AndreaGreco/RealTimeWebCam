@@ -4,6 +4,15 @@
 #include <thread>
 #include <atomic>
 #include <functional>
+#include <limits>
+
+// App-local P/Invoke ABI. Counters span reconnects until the next Start.
+struct ProducerStats
+{
+	uint64_t decoded, published, recoveryDrops, failed, skippedPackets;
+	double driftMs;
+};
+static_assert(sizeof(ProducerStats) == 48, "ProducerStats ABI");
 
 // Geometry/codec probed from an RTSP source without starting a decode session.
 // POD only — no libav types leak into this header, so managed (/clr) callers can
@@ -81,11 +90,12 @@ public:
 	// data[1], strides in linesize[]); returning false means "not ready, drop this
 	// frame" (it still counts as decoded). If acquired, the frame is downloaded
 	// (d3d11va) or scaled into it and release(publish) is called exactly once:
-	// publish=true on success, false if the conversion failed.
+	// publish=true on success, false if the conversion failed. Returns true only after commit.
 	struct FrameTarget
 	{
 		std::function<bool(uint32_t w, uint32_t h, uint8_t* data[2], int linesize[2])> acquire;
-		std::function<void(bool publish)> release;
+		std::function<bool(bool publish)> release;
+		std::function<void(const wchar_t* phase)> traceRecovery; // optional ETW diagnostics
 	};
 
 	FfmpegRtspSource() = default;
@@ -109,15 +119,15 @@ public:
 
 	bool IsRunning() const { return _running.load(); }
 
-	// Cumulative frames the decoder has published; for producer/preview diagnostics.
-	uint64_t FramesDecoded() const { return _framesDecoded.load(); }
-
-	// True if the last decoded frame came off the GPU (d3d11va), false if software.
 	bool IsHardware() const { return _hwActive.load(); }
 
-	// How far the last decoded frame was behind live (wall-clock minus stream PTS),
-	// in ms; 0 when the stream carries no usable PTS. Used as the preview drift value.
-	int64_t LastLagMs() const { return _lastLagMs.load(); }
+	ProducerStats Stats() const
+	{
+		const auto lag = _lastLagMs.load();
+		return { _framesDecoded.load(), _published.load(), _recoveryDrops.load(),
+			_failed.load(), _skippedPackets.load(),
+			lag == INT64_MIN ? std::numeric_limits<double>::quiet_NaN() : double(lag) };
+	}
 
 	// Measured received video bitrate in bits/s, averaged over a ~1s window. Unlike the
 	// SDP-advertised bitrate (usually absent on live RTSP, hence the probe reports 0),
@@ -220,7 +230,8 @@ private:
 	std::atomic<int> _lastError{ 0 };           // see LastError()
 	std::atomic<uint64_t> _framesDecoded{ 0 };
 	std::atomic<bool> _hwActive{ false };
-	std::atomic<int64_t> _lastLagMs{ 0 };
+	std::atomic<uint64_t> _published{ 0 }, _recoveryDrops{ 0 }, _failed{ 0 }, _skippedPackets{ 0 };
+	std::atomic<int64_t> _lastLagMs{ INT64_MIN };
 	std::atomic<int64_t> _bitrateBps{ 0 };  // measured received video bitrate (see BitrateBps)
 	std::atomic<int> _activeTransport{ 0 }; // 0 none, 1 UDP, 2 TCP (see ActiveTransport)
 	FrameSink _sink;       // preview path (intermediate NV12 buffer + callback)

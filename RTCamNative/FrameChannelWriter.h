@@ -55,7 +55,8 @@ public:
 	// frame-ready event) or AbortWrite drops the slot unpublished. Returns false (and
 	// no write is pending) if not open or the geometry doesn't match the header.
 	bool BeginWrite(uint32_t width, uint32_t height, uint8_t* data[2], int linesize[2]);
-	void CommitWrite();
+	struct CommitInfo { uint64_t session, frameSeq; int64_t qpc; };
+	bool CommitWrite(CommitInfo* trace = nullptr);
 	void AbortWrite();
 
 	void Close();

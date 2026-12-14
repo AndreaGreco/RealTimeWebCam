@@ -70,7 +70,13 @@ private:
 	// Reads the latest NV12 frame the app published into the frame shared memory
 	// (FrameChannelReader) and copies it into targetSample. Returns S_FALSE if no
 	// fresh frame is available (caller falls back to the synthetic frame).
-	HRESULT CopyFrameChannelFrame(IMFSample* targetSample);
+	struct DeliveryInfo
+	{
+		UINT64 session = 0, seq = 0;
+		INT64 acquired = 0;
+	};
+	HRESULT CopyFrameChannelFrame(IMFSample* targetSample, DeliveryInfo& delivery);
+	INT64 _waitingSince = 0, _consumerWait = 0; // QPC ticks, tracing only
 	// Diagnostic overlay: burns a decimal counter into already-locked NV12 planes of a
 	// delivered frame (for real frames; the synthetic path draws its own via FrameGenerator).
 	// Called by CopyNv12ToSample before it unlocks.

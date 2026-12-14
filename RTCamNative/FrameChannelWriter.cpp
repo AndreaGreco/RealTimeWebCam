@@ -130,26 +130,35 @@ void FrameChannelWriter::AbortWrite()
 	_pendingSlot = -1; // nothing was published; the slot is simply reused next time
 }
 
-void FrameChannelWriter::CommitWrite()
+bool FrameChannelWriter::CommitWrite(CommitInfo* trace)
 {
 	if (!_header || _pendingSlot < 0)
-		return;
+		return false;
 	const long slot = _pendingSlot;
 	_pendingSlot = -1;
 
 	// A reset advances publishSeq even for identical geometry. Never retry
 	// with a newer sequence: these pixels belong to the old snapshot.
 	if (!VCamFrameChannel_TryClaim(_header, _pendingSeq))
-		return;
+		return false;
 	_header->latestSlot = slot;
 	_header->frameSeq++;
 	_header->framesWritten++;
 	_header->producerHeartbeatTickMs = GetTickCount64();
+	if (trace)
+	{
+		trace->frameSeq = _header->frameSeq;
+		trace->session = trace->frameSeq - _header->framesWritten;
+		LARGE_INTEGER now{};
+		QueryPerformanceCounter(&now);
+		trace->qpc = now.QuadPart;
+	}
 	InterlockedIncrement(&_header->publishSeq); // -> even
 
 	// Wake the Frame Server only once the publish is complete (auto-reset event).
 	if (_frameReadyEvent)
 		SetEvent(_frameReadyEvent);
+	return true;
 }
 
 void FrameChannelWriter::Close()

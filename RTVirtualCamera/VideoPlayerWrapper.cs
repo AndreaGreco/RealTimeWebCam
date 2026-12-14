@@ -26,15 +26,15 @@ namespace RTVirtualCamera
         }
     }
 
-    // Mirror of RTCamNative/VideoReaderCbk.h::PreviewStats (byte-for-byte).
+    // Mirror of RTCamNative/FfmpegPreviewPlayer.h::PreviewStats (byte-for-byte).
     [StructLayout(LayoutKind.Sequential)]
     public struct PreviewStats
     {
-        public ulong receivedFrames; // delivered by the source reader
-        public ulong renderedFrames; // sent to the EVR
-        public ulong droppedFrames;  // skipped by the adaptive drop
+        public ulong receivedFrames; // decoded by FFmpeg
+        public ulong renderedFrames; // blitted to the panel
+        public ulong droppedFrames;  // recovery omissions + failed conversions
         public double driftMs;       // wall - media elapsed since first frame; rising => accumulating delay
-        public double lastRenderMs;  // last CPU->GPU copy + ProcessSample cost
+        public double lastRenderMs;  // last conversion and blit cost
     }
 
     // Mirror of RTCamNative/FfmpegPreviewPlayer.h::ConnectionInfo (byte-for-byte).
@@ -80,7 +80,7 @@ namespace RTVirtualCamera
 
         // Previous snapshot + timestamp for computing live fps from counter deltas.
         private PreviewStats prevStats;
-        private long prevStatsTicks = 0;
+        private long prevStatsMs = 0;
         private bool hasPrevStats = false;
 
         // Import delle funzioni dalla DLL C++
@@ -211,14 +211,15 @@ namespace RTVirtualCamera
                 return false;
             }
 
-            long nowTicks = DateTime.UtcNow.Ticks;
+            long nowTicks = Environment.TickCount64;
             rates.DriftMs = now.driftMs;
             rates.LastRenderMs = now.lastRenderMs;
 
             if (hasPrevStats)
             {
-                double secs = (nowTicks - prevStatsTicks) / (double)TimeSpan.TicksPerSecond;
-                if (secs > 0.0)
+                double secs = (nowTicks - prevStatsMs) / 1000.0;
+                if (secs > 0.0 && now.receivedFrames >= prevStats.receivedFrames &&
+                    now.renderedFrames >= prevStats.renderedFrames && now.droppedFrames >= prevStats.droppedFrames)
                 {
                     rates.ReceivedFps = (now.receivedFrames - prevStats.receivedFrames) / secs;
                     rates.RenderedFps = (now.renderedFrames - prevStats.renderedFrames) / secs;
@@ -227,7 +228,7 @@ namespace RTVirtualCamera
             }
 
             prevStats = now;
-            prevStatsTicks = nowTicks;
+            prevStatsMs = nowTicks;
             hasPrevStats = true;
             return true;
         }

@@ -5,6 +5,9 @@
 #include <windows.h>
 #include <cstdint>
 #include <mutex>
+#include <evntprov.h>
+#include <cwchar>
+#pragma comment(lib, "advapi32.lib")
 #include "FfmpegRtspSource.h"
 #include "FrameChannelWriter.h"
 #include "Nv12PanelRenderer.h"
@@ -33,6 +36,42 @@ namespace
 	// convert+blit on the renderer's own thread.
 	constexpr uint32_t kLiveViewMaxFps = 15;
 	Nv12PanelRenderer g_liveView;
+	// Same ETW provider as VirtualCamera/WinTrace.cpp. Register before
+	// starting the decoder, release only after joining it.
+	struct DeliveryTrace
+	{
+		REGHANDLE handle = 0;
+		LARGE_INTEGER frequency{};
+		int64_t conversionStart = 0;
+
+		void Enable()
+		{
+			wchar_t flag[8]{};
+			const DWORD n = GetEnvironmentVariableW(L"RTVCAM_TRACE", flag, _countof(flag));
+			if (handle || !n || n >= _countof(flag) || flag[0] == L'0')
+				return;
+			const GUID provider = { 0x964d4572,0xadb9,0x4f3a,{0x81,0x70,0xfc,0xbe,0xce,0xc2,0x74,0x67} };
+			QueryPerformanceFrequency(&frequency);
+			EventRegister(&provider, nullptr, nullptr, &handle);
+		}
+
+		void Disable()
+		{
+			if (handle) EventUnregister(handle);
+			handle = 0;
+		}
+
+		~DeliveryTrace() { Disable(); }
+
+		int64_t Now() const
+		{
+			if (!handle) return 0;
+			LARGE_INTEGER t{};
+			QueryPerformanceCounter(&t);
+			return t.QuadPart;
+		}
+	} g_trace;
+
 	// Destroy the producer before its writer and renderer.
 	FfmpegRtspSource g_producer;
 
@@ -58,10 +97,24 @@ extern "C" {
 		g_liveView.SetWindow(nullptr);
 		g_writer.Close();
 
+		g_trace.Enable();
 		// Target: decode/scale each frame straight into the next shared-memory ring slot
 		// (no intermediate NV12 buffer + memcpy), then publish it — or drop the slot if
 		// the conversion failed.
 		FfmpegRtspSource::FrameTarget target;
+		if (g_trace.handle)
+		{
+			target.traceRecovery = [](const wchar_t* phase)
+			{
+				const auto stats = g_producer.Stats();
+				wchar_t message[384];
+				swprintf_s(message, L"RTVCAM recovery phase=%ls qpc=%lld driftMs=%.0f decoded=%llu "
+					L"published=%llu recoveryDrops=%llu failed=%llu packets=%llu disconnects=%u",
+					phase, g_trace.Now(), stats.driftMs, stats.decoded, stats.published,
+					stats.recoveryDrops, stats.failed, stats.skippedPackets, g_producer.Disconnects());
+				EventWriteString(g_trace.handle, 0, 0, message);
+			};
+		}
 		target.acquire = [](uint32_t w, uint32_t h, uint8_t* data[2], int linesize[2])
 		{
 			if (!g_writer.EnsureOpen() || !g_writer.BeginWrite(w, h, data, linesize))
@@ -72,19 +125,37 @@ extern "C" {
 			g_slotLinesize[1] = linesize[1];
 			g_slotW = w;
 			g_slotH = h;
+			g_trace.conversionStart = g_trace.Now();
 			return true;
 		};
 		target.release = [](bool publish)
 		{
-			// Tap the finished slot for the live view while it is still ours (before
-			// the commit lets the ring move on).
-			if (publish && g_liveView.WantsFrame())
+			if (!publish)
+			{
+				g_writer.AbortWrite();
+				return false;
+			}
+
+			const auto converted = g_trace.Now();
+			bool throttled = false;
+			const bool copy = g_liveView.WantsFrame(&throttled);
+			const auto checked = g_trace.Now();
+			if (copy)
 				g_liveView.Submit(g_slotData[0], g_slotLinesize[0], g_slotData[1], g_slotLinesize[1],
 				                  g_slotW, g_slotH);
-			if (publish)
-				g_writer.CommitWrite();
-			else
-				g_writer.AbortWrite();
+			const auto submitted = copy ? g_trace.Now() : checked;
+			FrameChannelWriter::CommitInfo info{};
+			const bool committed = g_writer.CommitWrite(g_trace.handle ? &info : nullptr);
+			if (g_trace.handle)
+			{
+				wchar_t message[512];
+				swprintf_s(message, L"RTVCAM commit session=%llu seq=%llu hz=%lld start=%lld converted=%lld "
+					L"checked=%lld submitted=%lld commit=%lld panel=%ls ok=%d",
+					info.session, info.frameSeq, g_trace.frequency.QuadPart, g_trace.conversionStart,
+					converted, checked, submitted, info.qpc, copy ? L"copy" : throttled ? L"cap" : L"hidden", int(committed));
+				EventWriteString(g_trace.handle, 0, 0, message);
+			}
+			return committed;
 		};
 
 		return g_producer.Start(std::wstring(url), width, height, fpsNum, fpsDen, std::move(target)) ? 0 : -1;
@@ -94,6 +165,7 @@ extern "C" {
 	{
 		std::lock_guard<std::mutex> lock(g_lifecycle);
 		g_producer.Stop();
+		g_trace.Disable();
 		g_writer.Close();
 		g_liveView.Stop();
 		g_liveView.SetWindow(nullptr);
@@ -120,13 +192,20 @@ extern "C" {
 		}
 	}
 
+	__declspec(dllexport) int VCam_GetProducerStats(ProducerStats* stats)
+	{
+		if (!stats || !g_producer.IsRunning()) return -1;
+		*stats = g_producer.Stats();
+		return 0;
+	}
+
 	// Cumulative frames decoded+published by the producer since the last Start.
 	// Returns 0 on success, -1 if no producer exists.
 	__declspec(dllexport) int VCam_GetFfmpegProducerFrames(uint64_t* framesOut)
 	{
 		if (!framesOut) return -1;
 		if (!g_producer.IsRunning()) { *framesOut = 0; return -1; }
-		*framesOut = g_producer.FramesDecoded();
+		*framesOut = g_producer.Stats().published;
 		return 0;
 	}
 

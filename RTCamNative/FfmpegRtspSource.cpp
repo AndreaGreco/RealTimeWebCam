@@ -283,7 +283,11 @@ bool FfmpegRtspSource::StartThread(const std::wstring& rtspUrl, uint32_t targetW
 	_stop.store(false);
 	_framesDecoded.store(0);
 	_hwActive.store(false);
-	_lastLagMs.store(0);
+	_published.store(0);
+	_recoveryDrops.store(0);
+	_failed.store(0);
+	_skippedPackets.store(0);
+	_lastLagMs.store(INT64_MIN);
 	_bitrateBps.store(0);
 	_activeTransport.store(0);
 	_ioDeadlineTick.store(0);
@@ -306,6 +310,7 @@ void FfmpegRtspSource::Stop()
 	_stop.store(true); // makes InterruptCb abort any blocking libav call
 	if (_thread.joinable())
 		_thread.join();
+	_lastLagMs.store(INT64_MIN);
 	_running.store(false);
 	_connState.store((int)ConnectionState::Idle);
 	_connectAttempt.store(0);
@@ -545,6 +550,10 @@ void FfmpegRtspSource::DecodeLoop(std::string url, uint32_t targetW, uint32_t ta
 		int64_t ptsBaseMs = 0;
 		ULONGLONG wallBaseMs = 0;
 		bool skipToKeyframe = false;
+		bool afterFlush = false;
+		auto traceRecovery = [this](const wchar_t* phase) {
+			if (_target.traceRecovery) _target.traceRecovery(phase);
+		};
 		bool catchingUp = false;        // level 1 active: decode but don't present
 		ULONGLONG catchUpStartMs = 0;   // when level 1 started
 		int64_t catchUpStartLagMs = 0;  // lag at entry, to detect a lag that keeps growing
@@ -608,12 +617,15 @@ void FfmpegRtspSource::DecodeLoop(std::string url, uint32_t targetW, uint32_t ta
 				if (pkt->flags & AV_PKT_FLAG_KEY)
 				{
 					skipToKeyframe = false;
+					traceRecovery(L"keyframe");
+					afterFlush = true;
 					avcodec_flush_buffers(cc);
 					haveClockBase = false; // re-anchor the clock at the new live position
 					DebugLog("FfmpegRtspSource::DecodeLoop - keyframe reached; resynced to live");
 				}
 				else
 				{
+					_skippedPackets.fetch_add(1);
 					av_packet_unref(pkt);
 					continue;
 				}
@@ -623,25 +635,49 @@ void FfmpegRtspSource::DecodeLoop(std::string url, uint32_t targetW, uint32_t ta
 			{
 				while (avcodec_receive_frame(cc, frame) == 0)
 				{
+					_framesDecoded.fetch_add(1);
+					lastFrameTick = GetTickCount64();
+					const bool isHw = (frame->format == AV_PIX_FMT_D3D11);
+					_hwActive.store(isHw);
+					// First frame of this attempt: the transport actually carries
+					// video, so publish it and stop the Auto UDP↔TCP alternation.
+					const bool firstOfAttempt = !lastAttemptGotFrame;
+					if (firstOfAttempt)
+					{
+						lastAttemptGotFrame = true;
+						_activeTransport.store((int)attemptTransport);
+						_connectAttempt.store(0);
+						_connState.store((int)ConnectionState::Streaming);
+						DebugLog("FfmpegRtspSource::DecodeLoop - streaming (first frame received)");
+					}
+
 					// How far is this frame behind real time? (best-effort PTS.)
 					int64_t pts = frame->best_effort_timestamp;
 					if (pts == AV_NOPTS_VALUE) pts = frame->pts;
 					const ULONGLONG nowMs = GetTickCount64();
 					bool haveLag = false;
 					int64_t lagMs = 0;
-					if (pts != AV_NOPTS_VALUE)
+					if (pts != AV_NOPTS_VALUE && streamTb.num > 0 && streamTb.den > 0)
 					{
 						const int64_t ptsMs = av_rescale_q(pts, streamTb, msTb);
 						if (!haveClockBase) { haveClockBase = true; ptsBaseMs = ptsMs; wallBaseMs = nowMs; }
 						const int64_t expectedMs = (int64_t)wallBaseMs + (ptsMs - ptsBaseMs);
 						lagMs = (int64_t)nowMs - expectedMs;
-						_lastLagMs.store(lagMs);
 						haveLag = true;
+					}
+
+					_lastLagMs.store(haveLag ? lagMs : INT64_MIN);
+
+					if (afterFlush || firstOfAttempt)
+					{
+						traceRecovery(afterFlush ? L"afterFlush" : L"first");
+						afterFlush = false;
 					}
 
 					// Level 1 entry: too far behind → stop presenting, skip non-ref frames.
 					if (!catchingUp && haveLag && lagMs > kMaxLagMs)
 					{
+						traceRecovery(L"catchUp");
 						catchingUp = true;
 						catchUpStartMs = nowMs;
 						catchUpStartLagMs = lagMs;
@@ -656,6 +692,7 @@ void FfmpegRtspSource::DecodeLoop(std::string url, uint32_t targetW, uint32_t ta
 					{
 						if (haveLag && lagMs <= kMaxLagMs / 2)
 						{
+							traceRecovery(L"caughtUp");
 							// Caught up (hysteresis): present this frame and resume normally.
 							catchingUp = false;
 							cc->skip_frame = AVDISCARD_DEFAULT;
@@ -672,7 +709,9 @@ void FfmpegRtspSource::DecodeLoop(std::string url, uint32_t targetW, uint32_t ta
 							// stale frames.
 							catchingUp = false;
 							cc->skip_frame = AVDISCARD_DEFAULT;
+							traceRecovery(L"resync");
 							skipToKeyframe = true;
+							_recoveryDrops.fetch_add(1);
 							std::ostringstream oss;
 							oss << "FfmpegRtspSource::DecodeLoop - catch-up failed after " << (nowMs - catchUpStartMs)
 							    << " ms (lag " << lagMs << " ms); resyncing to the next keyframe";
@@ -682,17 +721,11 @@ void FfmpegRtspSource::DecodeLoop(std::string url, uint32_t targetW, uint32_t ta
 						}
 						else
 						{
-							// Still catching up: decoded but not presented. It still counts
-							// as a live frame for the stall detector, or a long catch-up
-							// would trigger a spurious reconnect.
-							lastFrameTick = nowMs;
+							_recoveryDrops.fetch_add(1);
 							av_frame_unref(frame);
 							continue;
 						}
 					}
-
-					const bool isHw = (frame->format == AV_PIX_FMT_D3D11);
-					_hwActive.store(isHw);
 
 					// Hardware frames come back as a D3D11 GPU surface — download to
 					// system-memory (swFrame) before scaling. Software frames used as-is.
@@ -730,20 +763,14 @@ void FfmpegRtspSource::DecodeLoop(std::string url, uint32_t targetW, uint32_t ta
 						return sws_scale(sws, src->data, src->linesize, 0, src->height, dst, dstLs) == (int)targetH;
 					};
 
-					bool produced = false; // frame reached its destination (counts as decoded)
+					bool produced = false;
 					if (directTarget)
 					{
 						// Producer: write straight into the caller's slot, no intermediate
 						// NV12 buffer and no extra memcpy.
 						uint8_t* dst[4] = {};
 						int dstLs[4] = {};
-						if (!_target.acquire(targetW, targetH, dst, dstLs))
-						{
-							// Destination not ready (mapping not open yet / geometry
-							// mismatch): drop the frame, but it was decoded fine.
-							produced = true;
-						}
-						else
+						if (_target.acquire(targetW, targetH, dst, dstLs))
 						{
 							bool ok = false;
 							// GPU frame already NV12 at the target size: download the
@@ -784,8 +811,7 @@ void FfmpegRtspSource::DecodeLoop(std::string url, uint32_t targetW, uint32_t ta
 									ok = scaleInto(src, dst, dstLs);
 							}
 
-							_target.release(ok);
-							produced = ok;
+							produced = _target.release(ok);
 						}
 					}
 					else if (AVFrame* src = toSystemMemory())
@@ -801,20 +827,9 @@ void FfmpegRtspSource::DecodeLoop(std::string url, uint32_t targetW, uint32_t ta
 					}
 
 					if (produced)
-					{
-						_framesDecoded.fetch_add(1);
-						lastFrameTick = GetTickCount64();
-						// First frame of this attempt: the transport actually carries
-						// video, so publish it and stop the Auto UDP↔TCP alternation.
-						if (!lastAttemptGotFrame)
-						{
-							lastAttemptGotFrame = true;
-							_activeTransport.store((int)attemptTransport);
-							_connectAttempt.store(0);
-							_connState.store((int)ConnectionState::Streaming);
-							DebugLog("FfmpegRtspSource::DecodeLoop - streaming (first frame received)");
-						}
-					}
+						_published.fetch_add(1);
+					else
+						_failed.fetch_add(1);
 
 					if (swFrame)
 						av_frame_unref(swFrame);
@@ -825,6 +840,7 @@ void FfmpegRtspSource::DecodeLoop(std::string url, uint32_t targetW, uint32_t ta
 			av_packet_unref(pkt);
 		}
 
+		_lastLagMs.store(INT64_MIN);
 		if (sws) sws_freeContext(sws);
 		av_frame_free(&frame);
 		av_packet_free(&pkt);

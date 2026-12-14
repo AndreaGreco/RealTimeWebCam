@@ -164,6 +164,43 @@ variabilità della prova e la consegna locale resta rapida, chiudere qui.
 Se emerge un collo di bottiglia locale diverso, documentarlo prima di
 proporre un intervento dedicato.
 
+### Misure ETW
+
+Il codice del passo 5 è predisposto. La prova Windows è ancora da eseguire.
+
+1. Aggiornare app e DLL insieme. Abilitare `RTVCAM_TRACE=1` a livello macchina,
+   riavviare Frame Server e app verificando che entrambi vedano la variabile.
+   Lasciare `RTVCAM_LOG` disabilitato. Acquisire il provider ETW
+   `964d4572-adb9-4f3a-8170-fcbecec27467` con TraceSpy o un lettore equivalente.
+2. Con Zoom come unico consumer, esportare un file di testo per ciascuna
+   condizione stabile, in UTF-8 o UTF-16 con BOM, un evento per riga.
+   Includere almeno 65 s per file e mantenere la stessa connessione.
+   Conservare i messaggi completi `RTVCAM commit`, `RTVCAM delivery`
+   e `RTVCAM recovery`. Disabilitare la traccia a fine prova.
+3. Dalla radice del progetto eseguire con Python 3.9 o successivo
+   `python tools/delivery_stats.py visibile.txt minimizzata.txt ripristinata.txt`.
+   Per ciascun file lo script salta i primi 2 s dal primo commit tracciato e
+   analizza i successivi 60 s. Controllare eventuali eventi persi e consegne
+   prive di correlazione prima di interpretare i percentili.
+
+La coppia `session` e `seq` identifica un frame. La sessione del mapping è
+`frameSeq - framesWritten`, costante fino alla riattivazione. I tempi sono tick
+QPC alla frequenza `hz`. Il commit è campionato subito prima del rilascio del
+seqlock. Le latenze di consegna includono solo frame nuovi. Il conteggio degli
+fps totali comprende anche duplicati e sintetici. L'attesa del consumer misura
+il tempo con una consegna dovuta e nessuna richiesta pendente, anche se arrivano
+altri frame. Non va sottratta dalla latenza di un singolo frame.
+
+La UI mostra gli fps decodificati e somma gli scarti di recupero ai fallimenti
+di conversione o pubblicazione. Le omissioni interne del decoder non producono
+frame contabili. I pacchetti saltati fino al keyframe restano distinti.
+`panel=cap` indica il limite fps, `hidden` un pannello non attivo o non visibile,
+`copy` una chiamata a Submit. Per le pause TCP confrontare gli eventi
+`catchUp`, `caughtUp`, `resync`, `keyframe` e `afterFlush`. Al keyframe è
+registrato l'ultimo drift decodificato. Dopo il flush il riferimento PTS viene
+ancora reimpostato, quindi uno zero non dimostra il recupero ottico. Un nuovo
+`first` con aumento di `disconnects` segnala una riconnessione.
+
 ## 6. Recupero dopo accumulo di ritardo, solo se riproducibile
 
 **File** — RTCamNative/FfmpegRtspSource.cpp, DecodeLoop.

@@ -72,8 +72,6 @@ int FfmpegPreviewPlayer::play()
 	const uint32_t w = _streamInfo.width;
 	const uint32_t h = _streamInfo.height;
 
-	_received.store(0);
-
 	// Start the renderer first so it is ready to consume frames the moment the
 	// decode core begins delivering them. No fps cap: the preview shows every frame.
 	_renderer.SetMaxFps(0);
@@ -132,10 +130,11 @@ int FfmpegPreviewPlayer::getPreviewStats(PreviewStats* pStats)
 	if (!pStats)
 		return E_INVALIDARG;
 
-	pStats->receivedFrames = _received.load();
+	const auto stats = _source.Stats();
+	pStats->receivedFrames = stats.decoded;
 	pStats->renderedFrames = _renderer.RenderedFrames();
-	pStats->droppedFrames = 0;
-	pStats->driftMs = (double)_source.LastLagMs();
+	pStats->droppedFrames = stats.recoveryDrops + stats.failed;
+	pStats->driftMs = stats.driftMs;
 	pStats->lastRenderMs = _renderer.LastRenderMs();
 	return S_OK;
 }
@@ -154,8 +153,6 @@ int FfmpegPreviewPlayer::getConnectionInfo(ConnectionInfo* pInfo)
 void FfmpegPreviewPlayer::OnFrame(const uint8_t* y, int strideY, const uint8_t* uv, int strideUV,
                                   uint32_t w, uint32_t h)
 {
-	_received.fetch_add(1);
-
 	if (_renderer.WantsFrame())
 		_renderer.Submit(y, strideY, uv, strideUV, w, h);
 }

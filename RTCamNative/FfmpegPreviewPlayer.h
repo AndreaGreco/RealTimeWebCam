@@ -48,11 +48,8 @@ struct PreviewStats
 {
 	unsigned long long receivedFrames; // frames delivered by the decoder
 	unsigned long long renderedFrames; // frames actually blitted to the panel
-	unsigned long long droppedFrames;  // frames skipped before render (0 here — the
-	                                    // decode core already drops stale frames via
-	                                    // its latency cap, so none reach the renderer)
-	double driftMs;       // how far the last frame was behind live (FfmpegRtspSource
-	                       // latency cap keeps this bounded, unlike the old MF path)
+	unsigned long long droppedFrames; // recovery omissions + failed conversions
+	double driftMs; // relative to the PTS clock anchor, NaN if unavailable
 	double lastRenderMs;  // cost of the last NV12->BGRA convert + GDI blit (ms)
 };
 
@@ -135,6 +132,4 @@ private:
 
 	Nv12PanelRenderer _renderer; // draws into the panel on its own thread
 
-	// --- Live stats (decode thread writes, UI thread reads) -------------------
-	std::atomic<unsigned long long> _received{ 0 };  // frames delivered by the decoder
 };

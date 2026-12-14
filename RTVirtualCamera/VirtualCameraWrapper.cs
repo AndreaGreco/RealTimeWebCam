@@ -48,14 +48,14 @@ namespace RTVirtualCamera
         public int sequence;         // seqlock counter; not meaningful once read into managed memory
         public ulong updatedTickMs;  // GetTickCount64() in the Frame Server process at last publish
         public uint sessionState;    // FrameServerSessionState
-        public ulong rxFrames;       // cumulative frames decoded from RTSP
+        public ulong rxFrames;       // published slots observed by the Frame Server
         public ulong renderedFrames; // cumulative frames actually delivered to the consumer (every RequestSample
                                       // once the first frame has arrived, including re-serves of the same frame)
-        public ulong droppedFrames;  // cumulative frames replaced before a consumer picked them up
+        public ulong droppedFrames;  // reserved, use ProducerStats for drops
         public ulong declinedFrames; // of renderedFrames, how many re-served the same RTSP frame as last time
                                       // (still delivered — this is a count only, not an actual decline; see
                                       // CLAUDE.md "renderedFrames vs declinedFrames vs rxFrames")
-        public double driftMs;       // wall - media elapsed since first frame of the session
+        public double driftMs;       // reserved, use ProducerStats for drift
         public double lastCopyMs;    // cost of the last frame copy (GPU or CPU path)
         public uint width;
         public uint height;
@@ -65,17 +65,22 @@ namespace RTVirtualCamera
         public uint hwAccelActive;   // 1 = the last copy actually used the GPU zero-copy path
     }
 
+    // RTCamNative/FfmpegRtspSource.h, independent of the Frame Server mapping.
+    [StructLayout(LayoutKind.Sequential)]
+    public struct ProducerStats
+    {
+        public ulong decoded, published, recoveryDrops, failed, skippedPackets;
+        public double driftMs;
+    }
+
     /// <summary>Live Frame-Server rates derived from two FrameServerStats snapshots over wall-clock.</summary>
     public struct FrameServerRates
     {
         public bool Available;       // false if no Frame Server session has ever published stats
         public bool Stale;           // true if updatedTickMs stopped advancing (writer likely gone)
         public FrameServerSessionState SessionState;
-        public double RxFps;
         public double RenderedFps;
-        public double DroppedFps;
         public double DeclinedFps;   // of RenderedFps, how many were a re-serve of the same RTSP frame (count only)
-        public double DriftMs;
         public double LastCopyMs;
         public uint Width;
         public uint Height;
@@ -187,7 +192,7 @@ namespace RTVirtualCamera
         private static extern void VCam_SetLiveViewWindow(IntPtr hwnd);
 
         [DllImport("RTCamNative.dll", CallingConvention = CallingConvention.Cdecl)]
-        private static extern int VCam_GetFfmpegProducerFrames(out ulong frames);
+        private static extern int VCam_GetProducerStats(out ProducerStats stats);
 
         [DllImport("RTCamNative.dll", CallingConvention = CallingConvention.Cdecl)]
         private static extern int VCam_IsFfmpegProducerHardware();
@@ -338,8 +343,10 @@ namespace RTVirtualCamera
 
         // Previous Frame-Server snapshot + timestamp, for deriving live fps from
         // counter deltas — same approach as VideoPlayerWrapper.TryGetRates.
+        private ProducerStats prevProducer;
+        private long prevProducerMs;
         private FrameServerStats prevFrameServerStats;
-        private long prevFrameServerStatsTicks = 0;
+        private long prevFrameServerStatsMs = 0;
         private bool hasPrevFrameServerStats = false;
 
         public uint LastWin32Error { get; private set; }
@@ -494,6 +501,31 @@ namespace RTVirtualCamera
             get { return !disposed && vcamHandle != IntPtr.Zero && IsVCamStarted(vcamHandle); }
         }
 
+        // Independent of consumer activity. A missing mapping is a publication
+        // failure, while panel throttling never counts as a webcam drop.
+        public bool TryGetProducerRates(out ProducerStats now, out double rx, out double drop)
+        {
+            now = default;
+            rx = drop = double.NaN;
+            if (disposed || VCam_GetProducerStats(out now) != 0)
+            {
+                prevProducerMs = 0;
+                return false;
+            }
+
+            long tick = Environment.TickCount64;
+            if (prevProducerMs != 0 && tick > prevProducerMs && now.decoded >= prevProducer.decoded &&
+                now.recoveryDrops >= prevProducer.recoveryDrops && now.failed >= prevProducer.failed)
+            {
+                double seconds = (tick - prevProducerMs) / 1000.0;
+                rx = (now.decoded - prevProducer.decoded) / seconds;
+                drop = ((now.recoveryDrops - prevProducer.recoveryDrops) + (now.failed - prevProducer.failed)) / seconds;
+            }
+            prevProducer = now;
+            prevProducerMs = tick;
+            return true;
+        }
+
         // Live Frame-Server rates: call on a UI timer (see MainForm.StatsTimer_Tick).
         // fps are derived from counter deltas since the previous call, so the cadence
         // of your timer sets the averaging window. "Stale" is set once updatedTickMs
@@ -514,7 +546,6 @@ namespace RTVirtualCamera
 
             rates.Available = true;
             rates.SessionState = (FrameServerSessionState)now.sessionState;
-            rates.DriftMs = now.driftMs;
             rates.LastCopyMs = now.lastCopyMs;
             rates.Width = now.width;
             rates.Height = now.height;
@@ -526,21 +557,20 @@ namespace RTVirtualCamera
             ulong nowTickMs64 = (ulong)Environment.TickCount64;
             rates.Stale = nowTickMs64 > now.updatedTickMs && (nowTickMs64 - now.updatedTickMs) > StaleAfterMs;
 
-            long nowTicks = DateTime.UtcNow.Ticks;
+            long nowTicks = Environment.TickCount64;
             if (hasPrevFrameServerStats)
             {
-                double secs = (nowTicks - prevFrameServerStatsTicks) / (double)TimeSpan.TicksPerSecond;
-                if (secs > 0.0)
+                double secs = (nowTicks - prevFrameServerStatsMs) / 1000.0;
+                if (secs > 0.0 && now.renderedFrames >= prevFrameServerStats.renderedFrames &&
+                    now.declinedFrames >= prevFrameServerStats.declinedFrames)
                 {
-                    rates.RxFps = (now.rxFrames - prevFrameServerStats.rxFrames) / secs;
                     rates.RenderedFps = (now.renderedFrames - prevFrameServerStats.renderedFrames) / secs;
-                    rates.DroppedFps = (now.droppedFrames - prevFrameServerStats.droppedFrames) / secs;
                     rates.DeclinedFps = (now.declinedFrames - prevFrameServerStats.declinedFrames) / secs;
                 }
             }
 
             prevFrameServerStats = now;
-            prevFrameServerStatsTicks = nowTicks;
+            prevFrameServerStatsMs = nowTicks;
             hasPrevFrameServerStats = true;
             return true;
         }

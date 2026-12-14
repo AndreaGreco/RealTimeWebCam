@@ -10,6 +10,14 @@
 #include <mfreadwrite.h>
 #include <mfapi.h>
 
+static INT64 TraceQpc()
+{
+	if (!WinTraceEnabled()) return 0;
+	LARGE_INTEGER now{};
+	QueryPerformanceCounter(&now);
+	return now.QuadPart;
+}
+
 HRESULT MediaStream::BuildFrameTypeNV12(wil::com_ptr_nothrow<IMFMediaType>& nv12Type)
 {
 	HRESULT hr;
@@ -283,7 +291,7 @@ void MediaStream::DrawOverlayCounter(BYTE* yPlane, BYTE* uvPlane, LONG pitch, UI
 // memory (FrameChannelReader) and copy it into targetSample. S_FALSE when there is
 // no fresh frame yet (producer not started, heartbeat stale, or geometry mismatch),
 // so RequestSample falls back to the synthetic frame.
-HRESULT MediaStream::CopyFrameChannelFrame(IMFSample* targetSample)
+HRESULT MediaStream::CopyFrameChannelFrame(IMFSample* targetSample, DeliveryInfo& delivery)
 {
 	RETURN_HR_IF_NULL(E_POINTER, targetSample);
 
@@ -298,6 +306,7 @@ HRESULT MediaStream::CopyFrameChannelFrame(IMFSample* targetSample)
 	auto acquire = [&]() -> HRESULT {
 		if (!reader.AcquireLatest(&slot, &w, &h, &st, &fseq, &fwritten, &hb) || !slot)
 			return S_FALSE;
+		delivery.acquired = TraceQpc();
 		// Freshness: the producer stamps GetTickCount64() (system-wide, comparable across
 		// processes) on every write; treat >2s without an update as "producer gone".
 		const ULONGLONG now = GetTickCount64();
@@ -333,10 +342,8 @@ HRESULT MediaStream::CopyFrameChannelFrame(IMFSample* targetSample)
 	}
 
 	_ffmpegFresh = true;
-	// Duplicate detection for stats: same frameSeq as last delivery == a re-serve.
-	if (_hasDeliveredFrame && fseq == _lastDeliveredFrameSeq)
-		_declinedFrameCount++;
-	_lastDeliveredFrameSeq = fseq;
+	delivery.seq = fseq;
+	delivery.session = fseq - fwritten;
 	return S_OK;
 }
 
@@ -377,6 +384,7 @@ HRESULT MediaStream::StartTransition(IMFMediaType* type)
 	const DWORD periodMs = max(1u, (1000u * _hintFpsDen) / max(1u, _hintFpsNum));
 	_deliveryPeriodMs = periodMs;
 	_lastFrameEventTick = 0;
+	_waitingSince = _consumerWait = 0;
 	_frameDue = true;
 	_frameWaitEnabled = _frameReadyEvent && _frameWait;
 	_state = MF_STREAM_STATE_RUNNING;
@@ -628,6 +636,11 @@ STDMETHODIMP MediaStream::RequestSample(IUnknown* pToken)
 
 	// Construction from the raw pointer AddRefs (and stores null when pToken is null).
 	_requests.emplace_back(pToken);
+	if (_waitingSince)
+	{
+		_consumerWait = TraceQpc() - _waitingSince;
+		_waitingSince = 0;
+	}
 
 	// Paused requests stay queued until resume. Stop cancels outstanding requests.
 	DispatchSamples();
@@ -640,6 +653,10 @@ STDMETHODIMP MediaStream::RequestSample(IUnknown* pToken)
 // from RequestSample and OnDeliveryTick, both already holding it).
 void MediaStream::DispatchSamples()
 {
+	// Time with a due credit but no consumer request. Allocator retries
+	// retain the request and do not extend this interval.
+	if (_state == MF_STREAM_STATE_RUNNING && _frameDue && _requests.empty() && !_waitingSince)
+		_waitingSince = TraceQpc();
 	while (_state == MF_STREAM_STATE_RUNNING && _frameDue && !_requests.empty())
 	{
 		IUnknown* token = _requests.front().get();
@@ -663,6 +680,7 @@ void MediaStream::DispatchSamples()
 		}
 		// Delivered (or failed and reported): consume the request and the credit.
 		_requests.pop_front();
+		_consumerWait = 0;
 		_frameDue = false;
 	}
 }
@@ -689,6 +707,7 @@ HRESULT MediaStream::ProduceAndQueue(IUnknown* pToken)
 
 	wil::com_ptr_nothrow<IMFSample> outSample;
 
+	DeliveryInfo delivery{};
 	// The frame comes from the app (FFmpeg) via shared memory; the copy is always
 	// CPU (system-memory NV12 slot). CopyFrameChannelFrame returns S_OK only when a
 	// fresh frame is available — otherwise we fall through to the synthetic frame.
@@ -696,13 +715,11 @@ HRESULT MediaStream::ProduceAndQueue(IUnknown* pToken)
 		LARGE_INTEGER freq{}, t0{}, t1{};
 		QueryPerformanceFrequency(&freq);
 		QueryPerformanceCounter(&t0);
-		HRESULT hrCopy = CopyFrameChannelFrame(sample.get());
+		HRESULT hrCopy = CopyFrameChannelFrame(sample.get(), delivery);
 		QueryPerformanceCounter(&t1);
 		if (hrCopy == S_OK)
 		{
 			outSample = sample;
-			_renderedFrameCount++;
-			_hasDeliveredFrame = true;
 			_lastCopyMs = freq.QuadPart > 0
 				? (double)(t1.QuadPart - t0.QuadPart) * 1000.0 / (double)freq.QuadPart
 				: 0.0;
@@ -724,16 +741,26 @@ HRESULT MediaStream::ProduceAndQueue(IUnknown* pToken)
 		RETURN_HR_IF_NULL(E_UNEXPECTED, outSample.get());
 	}
 
-	if (_overlayEnabled)
-		_overlayCounter++; // one increment per delivery → advances at the "render" rate
-
-	PublishStats();
-
 	if (pToken)
 	{
 		RETURN_IF_FAILED(outSample->SetUnknown(MFSampleExtension_Token, pToken));
 	}
 	RETURN_IF_FAILED(_queue->QueueEventParamUnk(MEMediaSample, GUID_NULL, S_OK, outSample.get()));
+	const auto queued = TraceQpc();
+	const bool duplicate = _ffmpegFresh && _hasDeliveredFrame && delivery.seq == _lastDeliveredFrameSeq;
+	if (_ffmpegFresh)
+	{
+		_renderedFrameCount++;
+		if (duplicate) _declinedFrameCount++;
+		_lastDeliveredFrameSeq = delivery.seq;
+		_hasDeliveredFrame = true;
+	}
+	if (_overlayEnabled)
+		_overlayCounter++;
+	WINTRACE(L"RTVCAM delivery session=%llu seq=%llu acquired=%lld queued=%lld wait=%lld kind=%ls",
+		delivery.session, delivery.seq, _ffmpegFresh ? delivery.acquired : 0LL, queued, _consumerWait,
+		!_ffmpegFresh ? L"synthetic" : duplicate ? L"duplicate" : L"fresh");
+	PublishStats();
 	return S_OK;
 }
 
