@@ -11,7 +11,7 @@ About dialog.
 
 - FFmpeg project: https://ffmpeg.org
 - Version: **FFmpeg 9.1**, built from source with the vcpkg `ffmpeg` port
-  (9.1, port-version 3), features `avcodec`, `avformat`, `swscale`.
+  (9.1, port-version 3), features `avcodec`, `avformat`, `network`, `swscale`.
 - Source code: https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz. The exact build
   recipe is in this repository: `vcpkg.json` pins the vcpkg baseline
   (`d07e37a8b507a250a09696253b41e1a82df0240e`), and the vcpkg submodule at

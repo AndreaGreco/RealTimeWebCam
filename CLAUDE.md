@@ -219,7 +219,7 @@ Design points:
   Reset advances `frameSeq` by a full ring and clears `framesWritten` for the new session.
 - **FFmpeg = LGPL, dynamic, via vcpkg.** Provided by vcpkg manifest mode; vcpkg is a git submodule
   at `external/vcpkg`, and `vcpkg.json` pins the version via `builtin-baseline` (ffmpeg 9.1, LGPL,
-  features `avcodec`/`avformat`/`swscale`). `RTCamNative.vcxproj` imports vcpkg's MSBuild
+  features `avcodec`/`avformat`/`network`/`swscale`; `network` is required: without it the port builds `--disable-network`, i.e. no RTSP). `RTCamNative.vcxproj` imports vcpkg's MSBuild
   props/targets; vcpkg app-locally copies the DLLs into the shared `bin` and the WiX `<Files>` glob
   harvests them into the MSI. `THIRD_PARTY_NOTICES.md` covers the LGPL notice.
   RTCamNative sets `VcpkgXUseBuiltInApplocalDeps=false` (the built-in `z-applocal` logs the

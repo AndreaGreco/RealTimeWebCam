@@ -11,6 +11,7 @@
       "features": [
         "avcodec",
         "avformat",
+        "network",
         "swscale"
       ]
     }
