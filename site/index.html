@@ -6,10 +6,10 @@
 <title>RealTimeWebCam — Use an RTSP / IP camera as a webcam in Zoom, Teams and Meet (Windows 11)</title>
 <meta name="description" content="Free, open-source Windows 11 virtual webcam that turns any RTSP IP camera or NVR stream into a webcam for Zoom, Microsoft Teams, Google Meet and Skype. Low latency, GPU decoding, single MSI installer.">
 <meta name="keywords" content="RTSP to webcam, IP camera as webcam, RTSP virtual webcam, virtual camera Windows 11, RTSP Zoom, RTSP Teams, IP camera Zoom, IP camera Teams, NVR webcam, MFCreateVirtualCamera">
-<link rel="canonical" href="https://andreagreco.github.io/RealTimeWebCam/">
-<link rel="alternate" hreflang="en" href="https://andreagreco.github.io/RealTimeWebCam/">
-<link rel="alternate" hreflang="it" href="https://andreagreco.github.io/RealTimeWebCam/it/">
-<link rel="alternate" hreflang="x-default" href="https://andreagreco.github.io/RealTimeWebCam/">
+<link rel="canonical" href="https://andreagreco.github.io/RT-Virtual-Camera/">
+<link rel="alternate" hreflang="en" href="https://andreagreco.github.io/RT-Virtual-Camera/">
+<link rel="alternate" hreflang="it" href="https://andreagreco.github.io/RT-Virtual-Camera/it/">
+<link rel="alternate" hreflang="x-default" href="https://andreagreco.github.io/RT-Virtual-Camera/">
 <link rel="icon" type="image/svg+xml" href="icon.svg">
 <meta name="theme-color" content="#0b111b">
 
@@ -17,8 +17,8 @@
 <meta property="og:site_name" content="RealTimeWebCam">
 <meta property="og:title" content="RealTimeWebCam — RTSP / IP camera as a webcam on Windows 11">
 <meta property="og:description" content="Turn any RTSP IP camera into a virtual webcam for Zoom, Teams, Meet and Skype. Free and open source.">
-<meta property="og:url" content="https://andreagreco.github.io/RealTimeWebCam/">
-<meta property="og:image" content="https://opengraph.githubassets.com/1/AndreaGreco/RealTimeWebCam">
+<meta property="og:url" content="https://andreagreco.github.io/RT-Virtual-Camera/">
+<meta property="og:image" content="https://opengraph.githubassets.com/1/AndreaGreco/RT-Virtual-Camera">
 <meta property="og:locale" content="en_US">
 <meta property="og:locale:alternate" content="it_IT">
 <meta name="twitter:card" content="summary_large_image">
@@ -34,9 +34,9 @@
   "description": "Virtual webcam for Windows 11 that feeds Zoom, Microsoft Teams, Google Meet and Skype from any RTSP IP camera stream.",
   "applicationCategory": "MultimediaApplication",
   "operatingSystem": "Windows 11",
-  "url": "https://andreagreco.github.io/RealTimeWebCam/",
-  "downloadUrl": "https://github.com/AndreaGreco/RealTimeWebCam/releases/latest",
-  "codeRepository": "https://github.com/AndreaGreco/RealTimeWebCam",
+  "url": "https://andreagreco.github.io/RT-Virtual-Camera/",
+  "downloadUrl": "https://github.com/AndreaGreco/RT-Virtual-Camera/releases/latest",
+  "codeRepository": "https://github.com/AndreaGreco/RT-Virtual-Camera",
   "license": "https://opensource.org/licenses/MIT",
   "isAccessibleForFree": true,
   "offers": { "@type": "Offer", "price": "0", "priceCurrency": "EUR" },
@@ -87,7 +87,7 @@
       <a class="opt" href="#how">How it works</a>
       <a class="opt" href="#faq">FAQ</a>
       <a href="it/" hreflang="it" lang="it">Italiano</a>
-      <a href="https://github.com/AndreaGreco/RealTimeWebCam">GitHub</a>
+      <a href="https://github.com/AndreaGreco/RT-Virtual-Camera">GitHub</a>
     </nav>
   </div>
 </header>
@@ -98,17 +98,17 @@
     <h1>Use your <em>RTSP IP camera</em> as a webcam in Zoom, Teams and Meet</h1>
     <p class="lead">A free, open-source virtual webcam for Windows 11. Paste the RTSP URL of your IP camera or NVR, and <strong>“RTSP Virtual Camera”</strong> appears in every app that can pick a webcam.</p>
     <div class="cta">
-      <a class="btn primary" href="https://github.com/AndreaGreco/RealTimeWebCam/releases/latest">⬇ Download the installer (MSI)</a>
-      <a class="btn" href="https://github.com/AndreaGreco/RealTimeWebCam">★ View on GitHub</a>
+      <a class="btn primary" href="https://github.com/AndreaGreco/RT-Virtual-Camera/releases/latest">⬇ Download the installer (MSI)</a>
+      <a class="btn" href="https://github.com/AndreaGreco/RT-Virtual-Camera">★ View on GitHub</a>
     </div>
     <p class="meta">Windows 11 21H2+ · MIT license · no account, no cloud</p>
   </div>
 
   <div class="demo wrap">
-    <video src="https://github.com/user-attachments/assets/a57b0740-eda5-4500-aeb1-e71f141942c0"
+    <video src="demo.mp4" poster="demo-poster.jpg"
            controls autoplay loop muted playsinline preload="metadata"
            aria-label="Demo: an RTSP IP camera used as a webcam in a meeting app">
-      <a href="https://github.com/AndreaGreco/RealTimeWebCam">Watch the demo on GitHub</a>
+      <a href="https://github.com/AndreaGreco/RT-Virtual-Camera">Watch the demo on GitHub</a>
     </video>
   </div>
 
@@ -196,11 +196,11 @@
       </details>
       <details>
         <summary>Can I use a USB webcam on another PC as the source?</summary>
-        <p>Yes, by publishing it as an RTSP stream first (for example with FFmpeg and MediaMTX). See <a href="https://github.com/AndreaGreco/RealTimeWebCam/blob/main/DEVELOPMENT.md#create-an-rtsp-source-from-a-usb-webcam">the developer guide</a>.</p>
+        <p>Yes, by publishing it as an RTSP stream first (for example with FFmpeg and MediaMTX). See <a href="https://github.com/AndreaGreco/RT-Virtual-Camera/blob/main/DEVELOPMENT.md#create-an-rtsp-source-from-a-usb-webcam">the developer guide</a>.</p>
       </details>
       <details>
         <summary>The video lags or the camera shows a placeholder frame — what now?</summary>
-        <p>Check that the RTSP URL is reachable from the Windows PC, then look at the in-app stats: received fps should match the camera's real frame rate. Forcing <em>TCP</em> in <em>Settings → Network</em> often helps on lossy networks. More in the <a href="https://github.com/AndreaGreco/RealTimeWebCam#troubleshooting">troubleshooting guide</a>.</p>
+        <p>Check that the RTSP URL is reachable from the Windows PC, then look at the in-app stats: received fps should match the camera's real frame rate. Forcing <em>TCP</em> in <em>Settings → Network</em> often helps on lossy networks. More in the <a href="https://github.com/AndreaGreco/RT-Virtual-Camera#troubleshooting">troubleshooting guide</a>.</p>
       </details>
     </div>
   </section>
@@ -210,9 +210,9 @@
   <div class="wrap">
     <span>© Andrea Greco · MIT license · based on <a href="https://github.com/smourier/VCamSample">VCamSample</a> by Simon Mourier</span>
     <span>
-      <a href="https://github.com/AndreaGreco/RealTimeWebCam/releases">Releases</a> ·
-      <a href="https://github.com/AndreaGreco/RealTimeWebCam/blob/main/CHANGELOG.md">Changelog</a> ·
-      <a href="https://github.com/AndreaGreco/RealTimeWebCam/issues">Issues</a> ·
+      <a href="https://github.com/AndreaGreco/RT-Virtual-Camera/releases">Releases</a> ·
+      <a href="https://github.com/AndreaGreco/RT-Virtual-Camera/blob/main/CHANGELOG.md">Changelog</a> ·
+      <a href="https://github.com/AndreaGreco/RT-Virtual-Camera/issues">Issues</a> ·
       <a href="it/" hreflang="it">Italiano</a>
     </span>
   </div>

@@ -2,15 +2,15 @@
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"
         xmlns:xhtml="http://www.w3.org/1999/xhtml">
   <url>
-    <loc>https://andreagreco.github.io/RealTimeWebCam/</loc>
-    <xhtml:link rel="alternate" hreflang="en" href="https://andreagreco.github.io/RealTimeWebCam/"/>
-    <xhtml:link rel="alternate" hreflang="it" href="https://andreagreco.github.io/RealTimeWebCam/it/"/>
+    <loc>https://andreagreco.github.io/RT-Virtual-Camera/</loc>
+    <xhtml:link rel="alternate" hreflang="en" href="https://andreagreco.github.io/RT-Virtual-Camera/"/>
+    <xhtml:link rel="alternate" hreflang="it" href="https://andreagreco.github.io/RT-Virtual-Camera/it/"/>
     <lastmod>2026-12-18</lastmod>
   </url>
   <url>
-    <loc>https://andreagreco.github.io/RealTimeWebCam/it/</loc>
-    <xhtml:link rel="alternate" hreflang="en" href="https://andreagreco.github.io/RealTimeWebCam/"/>
-    <xhtml:link rel="alternate" hreflang="it" href="https://andreagreco.github.io/RealTimeWebCam/it/"/>
+    <loc>https://andreagreco.github.io/RT-Virtual-Camera/it/</loc>
+    <xhtml:link rel="alternate" hreflang="en" href="https://andreagreco.github.io/RT-Virtual-Camera/"/>
+    <xhtml:link rel="alternate" hreflang="it" href="https://andreagreco.github.io/RT-Virtual-Camera/it/"/>
     <lastmod>2026-12-18</lastmod>
   </url>
 </urlset>

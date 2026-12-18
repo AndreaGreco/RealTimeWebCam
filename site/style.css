@@ -86,7 +86,7 @@ nav.links a:hover { color: var(--text); text-decoration: none; }
 .demo video {
   display: block; width: 100%; max-width: 900px; margin: 0 auto;
   border-radius: var(--radius); border: 1px solid var(--line);
-  background: #000; aspect-ratio: 16 / 9;
+  background: #000; aspect-ratio: 1278 / 774;
 }
 
 /* Sections */
