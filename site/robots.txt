@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://andreagreco.github.io/RealTimeWebCam/sitemap.xml

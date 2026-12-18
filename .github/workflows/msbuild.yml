@@ -8,8 +8,10 @@ name: MSBuild
 on:
   push:
     branches: [ "main" ]
+    paths-ignore: [ 'site/**', '.github/workflows/pages.yml' ]
   pull_request:
     branches: [ "main" ]
+    paths-ignore: [ 'site/**', '.github/workflows/pages.yml' ]
 
 env:
   # Path to the solution file relative to the root of the project.
