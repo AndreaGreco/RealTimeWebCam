@@ -8,7 +8,7 @@ Open `RTVirtualCamera.sln` in **Visual Studio 2022** and build in **x64**. All t
 
 | Binary | Project |
 |---|---|
-| `VCamSampleSource.dll` | `VirtualCamera/` |
+| `VirtualCamera.dll` (COM DLL) | `VirtualCamera/` (`VCamSampleSource.vcxproj`) |
 | `RTCamNative.dll` | `RTCamNative/` |
 | `RTVirtualCamera.exe` | `RTVirtualCamera/` |
 
@@ -16,10 +16,10 @@ There is no CLI build command; this is a Visual Studio solution only. Target: `.
 
 ### Registering the COM DLL
 
-After every rebuild of `VCamSampleSource.dll`, run the deploy script (self-elevates to Administrator):
+After every rebuild of `VirtualCamera.dll`, run the deploy script (self-elevates to Administrator):
 
 ```powershell
-.\VirtualCamera\deploy_vcam.ps1 -DllPath ".\bin\x64\Debug\VCamSampleSource.dll"
+.\VirtualCamera\deploy_vcam.ps1 -DllPath ".\bin\x64\Debug\VirtualCamera.dll"
 ```
 
 The DLL must be registered from a folder accessible to all users — **not under `C:\Users\...`** — because the Frame Server runs as *Local Service*; a path under your user profile causes `E_ACCESSDENIED` on `IMFVirtualCamera::Start`. `deploy_vcam.ps1` handles this itself: it copies `$DllPath` (the normal repo build output, under `C:\Users\...`) to `$DeployDir` (default `C:\Projects\RTVirtualCamera`, override with `-DeployDir`) and registers that copy instead. `unregister_vcam.ps1` defaults to the same deployed path.
@@ -70,7 +70,7 @@ RTVirtualCamera.exe (C# WinForms, .NET 10)
                       → Nv12PanelRenderer → the same panel  (VCam_SetLiveViewWindow)
 
 Windows Frame Server (svchost.exe)  ← separate OS process, Local Service
-  └─ loads VCamSampleSource.dll (COM DLL, HKLM registered)
+  └─ loads VirtualCamera.dll (COM DLL, HKLM registered)
        └─ Activator::ActivateObject()
             └─ VCamMediaSource::SetupCameraSettings(attrs) ← reads geometry; CREATES the frame mapping
             └─ VCamMediaSource::Initialize(attrs)          ← creates streams/descriptors
@@ -405,13 +405,13 @@ Notes:
 - **Attribute GUIDs** (`MF_VCAM_RTSP_URL`, `MF_VCAM_WIDTH`, `MF_VCAM_HEIGHT`, `MF_VCAM_FPS_NUM`, `MF_VCAM_FPS_DEN`) are defined in `Shared/VCamConfig.h` and included by both C++ projects — single definition.
 - **Config attrs must be set BEFORE `IMFVirtualCamera::Start()`**. The Frame Server reads them in `Activator::ActivateObject()` → `SetupCameraSettings()`. Attributes set after `Start()` are not re-read.
 - **`SetBlob` is NOT reliably forwarded** by the Frame Server to `Initialize()`. Only `SetString` and `SetUINT32` are safe — hence individual attribute calls.
-- **DLL path constraint**: `VCamSampleSource.dll` must be in a publicly accessible folder (not under `C:\Users\...`), because the Frame Server runs as Local Service.
+- **DLL path constraint**: `VirtualCamera.dll` must be in a publicly accessible folder (not under `C:\Users\...`), because the Frame Server runs as Local Service.
 - **`Activator::ActivateObject()` call order**: `SetupCameraSettings()` before `Initialize()` — `Initialize()` calls `ApplyRuntimeContext()` which reads `_camera_config` filled by `SetupCameraSettings()`.
 - **The virtual camera stays Media Foundation.** Only the source of the pixels changed (the FFmpeg frame channel). Do not reintroduce an in-process RTSP reader in the Frame Server.
 - **`VCamConfig` struct ABI**: when modifying `Shared/VCamConfig.h::VCamConfig`, update the C# mirror `RTVirtualCamera/VirtualCameraWrapper.cs::VCamConfig` in the same change.
 - **`VCamFrameChannel` wire format**: `Shared/VCamFrameChannel.h` is the single source of truth; writer (`RTCamNative/FrameChannelWriter.cpp`) and reader (`VirtualCamera/FrameChannelReader.cpp`) both include it. Bump `VCAM_FRAMES_STRUCT_VERSION` if the layout changes. No C# mirror.
 - **The frame mapping and the frame-ready event are created ONLY by the Frame Server** (`FrameChannelReader`, `SeCreateGlobalPrivilege`); the app opens the mapping for writing and the event with `EVENT_MODIFY_STATE`. Do not create either app-side.
-- **Wire-format changes need a matched deploy.** App and `VCamSampleSource.dll` must be updated together, and the Frame Server restarted after deploy: a still-live older section is rejected by the writer's `structVersion` check (no frames until the Frame Server recreates it).
+- **Wire-format changes need a matched deploy.** App and `VirtualCamera.dll` must be updated together, and the Frame Server restarted after deploy: a still-live older section is rejected by the writer's `structVersion` check (no frames until the Frame Server recreates it).
 - **`VCamFrameServerStats` struct ABI**: when modifying `Shared/VCamStats.h::VCamFrameServerStats`, bump `VCAM_STATS_STRUCT_VERSION` and update `RTVirtualCamera/VirtualCameraWrapper.cs::FrameServerStats` (same field order, `Pack = 1`) in the same change.
 - **Both shared mappings use the `Global\` namespace with an explicit DACL** — the Frame Server (Local Service, session 0) and the app (interactive user session) are in different Terminal Server sessions. Handled in `FrameChannelReader::EnsureMapped` / `StatsPublisher::EnsureMapped`; do not create either mapping anywhere else.
 - **libav files are native (non-/clr).** RTCamNative is `/clr`; the FFmpeg/preview translation units must stay `CompileAsManaged=false` with no PCH, or the libav C headers won't compile.

@@ -6,9 +6,9 @@
 param(
     # Optional: DLL to unregister via regsvr32 /u. The CLSID key is removed regardless,
     # so this only matters if you want the "symmetric" DllUnregisterServer call too.
-    # Must match the deploy folder used by deploy_vcam.ps1 (not the repo build output —
+    # Must match the deploy folder used by deploy_vcam.ps1 (not the repo build output:
     # Local Service can't see under C:\Users\...).
-    [string]$DllPath = "C:\Projects\RTVirtualCamera\VCamSampleSource.dll"
+    [string]$DllPath = "C:\Projects\RTVirtualCamera\VirtualCamera.dll"
 )
 
 # CLSID_VCam - must match Shared/VCamConfig.h and the registry.
@@ -19,9 +19,15 @@ if (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdenti
     ).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator))
 {
     Write-Host "Elevating to Administrator..."
-    $args = "-NoProfile -ExecutionPolicy Bypass -File `"$PSCommandPath`" -DllPath `"$DllPath`""
-    Start-Process powershell -ArgumentList $args -Verb RunAs -Wait
-    exit $LASTEXITCODE
+    $elevArgs = "-NoProfile -ExecutionPolicy Bypass -File `"$PSCommandPath`" -DllPath `"$DllPath`""
+    try {
+        $proc = Start-Process powershell -ArgumentList $elevArgs -Verb RunAs -Wait -PassThru -ErrorAction Stop
+    } catch {
+        Write-Host "Elevation declined, nothing done."
+        exit 1
+    }
+    # Start-Process doesn't set $LASTEXITCODE: take the elevated run's own exit code.
+    exit $proc.ExitCode
 }
 
 # -- Helpers ------------------------------------------------------------------

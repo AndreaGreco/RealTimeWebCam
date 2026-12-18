@@ -1,4 +1,5 @@
-﻿# deploy_vcam.ps1 - Post-build deploy script for VCamSampleSource.dll
+﻿# deploy_vcam.ps1 - Post-build deploy script for the virtual camera COM DLL
+# (VirtualCamera.dll, built by VCamSampleSource.vcxproj)
 # Stops Frame Server, re-registers DLL, restarts Frame Server
 # Auto-elevates to Administrator if needed
 #
@@ -16,14 +17,32 @@ param(
     [string]$DeployDir = "C:\Projects\RTVirtualCamera"
 )
 
+# ── CI: never deploy ──────────────────────────────────────────────────────────
+# The post-build event also runs on the build agents (the Release build makes the
+# MSI). There it would register the COM DLL and restart the agent's Frame Server
+# (runners are admin, so no UAC prompt stops it): skip.
+if ($env:CI -or $env:GITHUB_ACTIONS -or $env:TF_BUILD) {
+    Write-Host "deploy_vcam: CI build, deploy skipped."
+    exit 0
+}
+
 # ── Auto-elevation ────────────────────────────────────────────────────────────
 if (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
     ).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator))
 {
     Write-Host "Elevating to Administrator..."
-    $args = "-NoProfile -ExecutionPolicy Bypass -File `"$PSCommandPath`" -DllPath `"$DllPath`""
-    Start-Process powershell -ArgumentList $args -Verb RunAs -Wait
-    exit $LASTEXITCODE
+    # Forward every parameter ($args is an automatic variable: don't reuse it).
+    $elevArgs = "-NoProfile -ExecutionPolicy Bypass -File `"$PSCommandPath`" -DllPath `"$DllPath`" -DeployDir `"$DeployDir`""
+    try {
+        $proc = Start-Process powershell -ArgumentList $elevArgs -Verb RunAs -Wait -PassThru -ErrorAction Stop
+    } catch {
+        # UAC prompt declined: the build itself is fine, only the dev deploy didn't
+        # happen. Say so, but don't fail the build over it.
+        Write-Host "deploy_vcam: elevation declined, deploy skipped (the DLL was NOT re-registered)."
+        exit 0
+    }
+    # Start-Process doesn't set $LASTEXITCODE: take the elevated run's own exit code.
+    exit $proc.ExitCode
 }
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
@@ -51,7 +70,7 @@ if (-not (Test-Path $DllPath)) {
 
 Write-Host ""
 Write-Host "======================================" -ForegroundColor Magenta
-Write-Host "  VCamSampleSource.dll Deploy Script  " -ForegroundColor Magenta
+Write-Host "  Virtual camera DLL Deploy Script    " -ForegroundColor Magenta
 Write-Host "======================================" -ForegroundColor Magenta
 Write-Host "  DLL: $DllPath"
 
@@ -66,10 +85,11 @@ foreach ($svc in $services) {
     $s = Get-Service -Name $svc -ErrorAction SilentlyContinue
     if ($s -and $s.Status -eq 'Running') {
         Stop-Service -Name $svc -Force -ErrorAction SilentlyContinue
-        $s.WaitForStatus('Stopped', (New-TimeSpan -Seconds 10))
+        # WaitForStatus throws on timeout; carry on (the copy below reports a lock).
+        try { $s.WaitForStatus('Stopped', (New-TimeSpan -Seconds 10)) } catch {}
         Write-OK "Service '$svc' stopped"
     } else {
-        Write-Warn "Service '$svc' not running or not found — skipped"
+        Write-Warn "Service '$svc' not running or not found - skipped"
     }
 }
 
